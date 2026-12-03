@@ -3,6 +3,7 @@ import { Redis } from "@upstash/redis";
 import {
   getDirectDatabaseUrl,
   getMollieConfig,
+  getQStashConfig,
   getResendConfig,
   getRuntimeDatabaseUrl,
   getSupabaseConfig,
@@ -13,7 +14,7 @@ import { KadasterService } from "@/lib/kadaster/service";
 
 /**
  * Diagnostisch health-endpoint (`/api/health`) waarmee je op Vercel direct kunt
- * verifiëren of PostGIS, Upstash Redis, Supabase, Mollie en Resend correct zijn gekoppeld.
+ * verifiëren of PostGIS, Upstash Redis/QStash, Supabase, Mollie en Resend correct zijn gekoppeld.
  * Geeft nooit geheime waarden terug.
  */
 export async function GET() {
@@ -39,6 +40,7 @@ export async function GET() {
   const supabase = getSupabaseConfig();
   const mollie = getMollieConfig();
   const resend = getResendConfig();
+  const qstash = getQStashConfig();
 
   return NextResponse.json(
     {
@@ -50,6 +52,10 @@ export async function GET() {
         hasDirectUrl: Boolean(getDirectDatabaseUrl()),
       },
       redis: redisStatus,
+      qstash: {
+        configured: qstash.configured,
+        canVerifySignatures: qstash.canVerifySignatures,
+      },
       supabase: {
         hasUrl: Boolean(supabase.url),
         hasPublishableKey: Boolean(supabase.publishableKey),

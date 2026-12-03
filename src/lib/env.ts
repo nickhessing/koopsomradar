@@ -107,3 +107,21 @@ export function getResendConfig() {
     configured: isValidKey,
   };
 }
+
+export function getQStashConfig() {
+  const token = cleanEnv(process.env.QSTASH_TOKEN);
+  const currentSigningKey = cleanEnv(process.env.QSTASH_CURRENT_SIGNING_KEY);
+  const nextSigningKey = cleanEnv(process.env.QSTASH_NEXT_SIGNING_KEY);
+  const cronSecret = cleanEnv(process.env.CRON_SECRET);
+  const isTokenValid = Boolean(token && !token.startsWith("eyJ...") && token.length > 12);
+
+  return {
+    url: cleanEnv(process.env.QSTASH_URL) ?? "https://qstash.upstash.io",
+    token: isTokenValid ? token : undefined,
+    currentSigningKey,
+    nextSigningKey,
+    cronSecret,
+    configured: isTokenValid,
+    canVerifySignatures: Boolean(currentSigningKey && nextSigningKey),
+  };
+}

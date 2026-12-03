@@ -6,6 +6,7 @@ import { Compass, Coins, LayoutGrid, Map as MapIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { useAccountQuery } from "@/hooks/use-portfolio";
+import { NotificationsMenu } from "./notifications-menu";
 
 const NAV_ITEMS = [
   { href: "/", label: "Kaart", icon: MapIcon },
@@ -90,6 +91,8 @@ export function Navbar() {
             <span className="text-slate-300">|</span>
             <span className="font-mono text-[11px] text-slate-500">EPSG:3857</span>
           </div>
+
+          <NotificationsMenu />
 
           <Link href="/prijzen">
             <Badge

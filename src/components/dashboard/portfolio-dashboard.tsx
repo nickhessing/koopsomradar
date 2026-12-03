@@ -230,6 +230,13 @@ export function PortfolioDashboard() {
                 </h1>
                 <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-500">
                   <Link
+                    href="/dashboard/meldingen"
+                    className="font-medium text-blue-600 hover:underline"
+                  >
+                    Meldingen
+                  </Link>
+                  <span className="text-slate-300">·</span>
+                  <Link
                     href="/dashboard/facturen"
                     className="font-medium text-blue-600 hover:underline"
                   >

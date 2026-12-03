@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { FileText, LayoutGrid, Settings } from "lucide-react";
+import { Bell, FileText, LayoutGrid, Settings } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const SUBNAV_ITEMS = [
   { href: "/dashboard", label: "Portefeuillekaart", icon: LayoutGrid },
+  { href: "/dashboard/meldingen", label: "Meldingen & Queue", icon: Bell },
   { href: "/dashboard/facturen", label: "Facturen & Credits", icon: FileText },
   { href: "/dashboard/instellingen", label: "Facturatieprofiel", icon: Settings },
 ] as const;
