@@ -11,6 +11,7 @@ import type {
   BasemapMode,
   InteractionMode,
   MapAreaOverlayItem,
+  PriceColorMetric,
 } from "@/lib/pdok/map-config";
 import type { PdokLookupDoc, SelectedParcel } from "@/lib/pdok/types";
 import type { PortfolioParcelItem } from "@/lib/data/types";
@@ -38,6 +39,8 @@ export function KaartExplorer() {
   const mapRef = React.useRef<CadastralMapHandle>(null);
 
   const [basemapMode, setBasemapMode] = React.useState<BasemapMode>("brt");
+  const [colorMetric, setColorMetric] =
+    React.useState<PriceColorMetric>("koopsom");
   const [interactionMode, setInteractionMode] =
     React.useState<InteractionMode>("click");
   const [selectedMap, setSelectedMap] = React.useState<Map<string, SelectedParcel>>(
@@ -65,8 +68,106 @@ export function KaartExplorer() {
 
   // Lokale aanvulling voor direct op de kaart ontgrendelde (niet-gevolgde) percelen
   const [ephemeralUnlocks, setEphemeralUnlocks] = React.useState<
-    Record<string, { koopsomCents: number; transactiedatum: string | null }>
+    Record<
+      string,
+      {
+        koopsomCents: number;
+        transactiedatum: string | null;
+        perceelOppervlakteM2?: number | null;
+        woonOppervlakteM2?: number | null;
+      }
+    >
   >({});
+
+  // Verrijk geselecteerde percelen automatisch met perceel-m² (BRK) en binnenruimte-m² (BAG)
+  const requestedSurfaceCodesRef = React.useRef<Set<string>>(new Set());
+  React.useEffect(() => {
+    const missing: SelectedParcel[] = [];
+    for (const p of selectedMap.values()) {
+      if (
+        (p.oppervlakte == null || p.woonOppervlakteM2 == null) &&
+        !requestedSurfaceCodesRef.current.has(p.kadastraleAanduiding)
+      ) {
+        missing.push(p);
+      }
+    }
+    if (missing.length === 0) return;
+
+    const batch = missing.slice(0, 50);
+    for (const p of batch) {
+      requestedSurfaceCodesRef.current.add(p.kadastraleAanduiding);
+    }
+
+    const controller = new AbortController();
+    fetch("/api/pdok/surface-areas", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        parcels: batch.map((p) => ({
+          kadastraleAanduiding: p.kadastraleAanduiding,
+          bagAdres: p.bagAdres ?? null,
+          postcode: p.postcode ?? null,
+          huisnummer: p.huisnummer ?? null,
+          adresseerbaarobjectId: p.adresseerbaarobjectId ?? null,
+          centroidLngLat: p.centroidLngLat,
+          perceelOppervlakteM2: p.oppervlakte ?? null,
+          woonOppervlakteM2: p.woonOppervlakteM2 ?? null,
+        })),
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          payload: {
+            results?: Array<{
+              kadastraleAanduiding: string;
+              perceelOppervlakteM2: number | null;
+              woonOppervlakteM2: number | null;
+              bagAdres?: string | null;
+              postcode?: string | null;
+              huisnummer?: string | null;
+            }>;
+          } | null
+        ) => {
+          if (!payload?.results?.length) return;
+          setSelectedMap((prev) => {
+            let changed = false;
+            const next = new Map(prev);
+            for (const r of payload.results!) {
+              const cur = next.get(r.kadastraleAanduiding);
+              if (!cur) continue;
+              const nextOpp = cur.oppervlakte ?? r.perceelOppervlakteM2 ?? undefined;
+              const nextWoon = cur.woonOppervlakteM2 ?? r.woonOppervlakteM2 ?? null;
+              const nextAdres = cur.bagAdres ?? r.bagAdres ?? undefined;
+              const nextPc = cur.postcode ?? r.postcode ?? undefined;
+              const nextNr = cur.huisnummer ?? r.huisnummer ?? undefined;
+              if (
+                nextOpp !== cur.oppervlakte ||
+                nextWoon !== cur.woonOppervlakteM2 ||
+                nextAdres !== cur.bagAdres
+              ) {
+                changed = true;
+                next.set(r.kadastraleAanduiding, {
+                  ...cur,
+                  oppervlakte: nextOpp,
+                  woonOppervlakteM2: nextWoon,
+                  bagAdres: nextAdres,
+                  postcode: nextPc,
+                  huisnummer: nextNr,
+                });
+              }
+            }
+            return changed ? next : prev;
+          });
+        }
+      )
+      .catch(() => {
+        // Negeer netwerk/abort-fouten geruisloos
+      });
+
+    return () => controller.abort();
+  }, [selectedMap]);
 
   const followedAreas = React.useMemo(
     () => followedAreasData?.areas ?? [],
@@ -110,14 +211,18 @@ export function KaartExplorer() {
       map[p.kadastraleAanduiding] = p;
     }
     for (const [code, unlocked] of Object.entries(ephemeralUnlocks)) {
+      const sel = selectedMap.get(code);
       if (!map[code]) {
-        const sel = selectedMap.get(code);
         map[code] = {
           parcelId: `local-${code}`,
           kadastraleAanduiding: code,
           bagAdres: sel?.bagAdres ?? null,
           postcode: sel?.postcode ?? null,
           huisnummer: sel?.huisnummer ?? null,
+          perceelOppervlakteM2:
+            unlocked.perceelOppervlakteM2 ?? sel?.oppervlakte ?? null,
+          woonOppervlakteM2:
+            unlocked.woonOppervlakteM2 ?? sel?.woonOppervlakteM2 ?? null,
           centroidLngLat: sel?.centroidLngLat ?? [4.8937, 52.3733],
           centroidMercator:
             sel?.centroidMercator ?? lngLatToWebMercator(4.8937, 52.3733),
@@ -129,11 +234,23 @@ export function KaartExplorer() {
           hasUnreadMutation: false,
           followedAt: null,
         };
-      } else if (map[code].unlockedKoopsomCents == null) {
+      } else {
         map[code] = {
           ...map[code],
-          unlockedKoopsomCents: unlocked.koopsomCents,
-          unlockedTransactiedatum: unlocked.transactiedatum,
+          perceelOppervlakteM2:
+            map[code].perceelOppervlakteM2 ??
+            unlocked.perceelOppervlakteM2 ??
+            sel?.oppervlakte ??
+            null,
+          woonOppervlakteM2:
+            map[code].woonOppervlakteM2 ??
+            unlocked.woonOppervlakteM2 ??
+            sel?.woonOppervlakteM2 ??
+            null,
+          unlockedKoopsomCents:
+            map[code].unlockedKoopsomCents ?? unlocked.koopsomCents,
+          unlockedTransactiedatum:
+            map[code].unlockedTransactiedatum ?? unlocked.transactiedatum,
           hasUnreadMutation: false,
         };
       }
@@ -193,6 +310,8 @@ export function KaartExplorer() {
         centroidLngLat: [number, number];
         unlockedKoopsomCents?: number | null;
         unlockedTransactiedatum?: string | null;
+        perceelOppervlakteM2?: number | null;
+        woonOppervlakteM2?: number | null;
         hasUnreadMutation?: boolean;
         isFollowed?: boolean;
         isSelected?: boolean;
@@ -206,6 +325,8 @@ export function KaartExplorer() {
         centroidLngLat: item.centroidLngLat,
         unlockedKoopsomCents: item.unlockedKoopsomCents,
         unlockedTransactiedatum: item.unlockedTransactiedatum,
+        perceelOppervlakteM2: item.perceelOppervlakteM2,
+        woonOppervlakteM2: item.woonOppervlakteM2,
         hasUnreadMutation: item.hasUnreadMutation,
         isFollowed: item.isFollowed,
         isSelected: selectedMap.has(item.kadastraleAanduiding),
@@ -220,6 +341,8 @@ export function KaartExplorer() {
           centroidLngLat: sel.centroidLngLat,
           unlockedKoopsomCents: null,
           unlockedTransactiedatum: null,
+          perceelOppervlakteM2: sel.oppervlakte ?? null,
+          woonOppervlakteM2: sel.woonOppervlakteM2 ?? null,
           hasUnreadMutation: false,
           isFollowed: followedIds.has(sel.kadastraleAanduiding),
           isSelected: true,
@@ -305,7 +428,10 @@ export function KaartExplorer() {
             bagAdres: parcel.bagAdres,
             postcode: parcel.postcode,
             huisnummer: parcel.huisnummer,
+            perceelOppervlakteM2: parcel.perceelOppervlakteM2,
+            woonOppervlakteM2: parcel.woonOppervlakteM2,
             centroidMercator: mercator,
+            centroidLngLat: parcel.centroidLngLat,
           },
         ],
         {
@@ -317,6 +443,10 @@ export function KaartExplorer() {
                   next[item.kadastraleAanduiding] = {
                     koopsomCents: item.koopsomCents,
                     transactiedatum: item.transactiedatum,
+                    perceelOppervlakteM2:
+                      item.perceelOppervlakteM2 ?? parcel.perceelOppervlakteM2,
+                    woonOppervlakteM2:
+                      item.woonOppervlakteM2 ?? parcel.woonOppervlakteM2,
                   };
                 }
               }
@@ -356,6 +486,8 @@ export function KaartExplorer() {
             sectie: parts[1],
             perceelnummer: parts[2] ? Number.parseInt(parts[2], 10) : undefined,
             kadastraleGemeente: activeArea?.gemeenteName ?? undefined,
+            oppervlakte: p.perceelOppervlakteM2 ?? undefined,
+            woonOppervlakteM2: p.woonOppervlakteM2 ?? null,
             bagAdres: p.bagAdres,
             postcode: p.postcode ?? undefined,
             huisnummer: p.huisnummer ?? undefined,
@@ -406,6 +538,17 @@ export function KaartExplorer() {
                 centroidMercator: mercator,
                 selectedAt: Date.now(),
               }),
+              oppervlakte:
+                existing?.oppervlakte ??
+                lookup.perceelOppervlakteM2 ??
+                undefined,
+              woonOppervlakteM2:
+                existing?.woonOppervlakteM2 ??
+                lookup.woonOppervlakteM2 ??
+                null,
+              adresseerbaarobjectId:
+                existing?.adresseerbaarobjectId ??
+                lookup.adresseerbaarobject_id,
               bagAdres: lookup.weergavenaam,
               postcode: lookup.postcode,
               huisnummer:
@@ -443,6 +586,8 @@ export function KaartExplorer() {
           next.set(parcel.kadastraleAanduiding, {
             ...parcel,
             bagAdres: existing?.bagAdres ?? parcel.bagAdres,
+            woonOppervlakteM2:
+              existing?.woonOppervlakteM2 ?? parcel.woonOppervlakteM2,
           });
         }
         return next;
@@ -497,6 +642,8 @@ export function KaartExplorer() {
           bagAdres: p.bagAdres ?? null,
           postcode: p.postcode ?? null,
           huisnummer: p.huisnummer ?? null,
+          perceelOppervlakteM2: p.oppervlakte ?? null,
+          woonOppervlakteM2: p.woonOppervlakteM2 ?? null,
           centroidMercator: p.centroidMercator,
           centroidLngLat: p.centroidLngLat,
         })),
@@ -531,6 +678,8 @@ export function KaartExplorer() {
               bagAdres: parcel.bagAdres ?? null,
               postcode: parcel.postcode ?? null,
               huisnummer: parcel.huisnummer ?? null,
+              perceelOppervlakteM2: parcel.oppervlakte ?? null,
+              woonOppervlakteM2: parcel.woonOppervlakteM2 ?? null,
               centroidMercator: parcel.centroidMercator,
               centroidLngLat: parcel.centroidLngLat,
             },
@@ -555,7 +704,10 @@ export function KaartExplorer() {
         bagAdres: p.bagAdres ?? null,
         postcode: p.postcode ?? null,
         huisnummer: p.huisnummer ?? null,
+        perceelOppervlakteM2: p.oppervlakte ?? null,
+        woonOppervlakteM2: p.woonOppervlakteM2 ?? null,
         centroidMercator: p.centroidMercator,
+        centroidLngLat: p.centroidLngLat,
       })),
       {
         onSuccess: (res) => {
@@ -566,6 +718,8 @@ export function KaartExplorer() {
                 next[item.kadastraleAanduiding] = {
                   koopsomCents: item.koopsomCents,
                   transactiedatum: item.transactiedatum,
+                  perceelOppervlakteM2: item.perceelOppervlakteM2,
+                  woonOppervlakteM2: item.woonOppervlakteM2,
                 };
               }
             }
@@ -593,7 +747,10 @@ export function KaartExplorer() {
             bagAdres: parcel.bagAdres,
             postcode: parcel.postcode,
             huisnummer: parcel.huisnummer,
+            perceelOppervlakteM2: parcel.perceelOppervlakteM2,
+            woonOppervlakteM2: parcel.woonOppervlakteM2,
             centroidMercator: parcel.centroidMercator,
+            centroidLngLat: parcel.centroidLngLat,
           },
         ],
         {
@@ -630,6 +787,8 @@ export function KaartExplorer() {
           portfolioLookup={portfolioByCode}
           overviewPoints={overviewPoints}
           areaOverlays={areaOverlays}
+          colorMetric={colorMetric}
+          onColorMetricChange={setColorMetric}
           showLegend={
             Object.keys(unlockedPriceMap).length > 0 || overviewPoints.length > 0
           }

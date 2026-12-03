@@ -1,4 +1,9 @@
+import pLimit from "p-limit";
 import { parseWktPoint } from "@/lib/pdok/locatieserver";
+import {
+  fetchBagOppervlaktesByIds,
+  fetchBrkPerceelOppervlakteM2,
+} from "@/lib/pdok/surface-area";
 import type {
   AreaBreadcrumb,
   AreaChildItem,
@@ -1104,7 +1109,7 @@ export async function fetchAreaParcels(options: {
     q: query && query.trim().length >= 2 ? query.trim() : "*:*",
     rows: String(fetchRows),
     start: String(start),
-    fl: "weergavenaam,gekoppeld_perceel,centroide_ll,postcode,huis_nlt,huisnummer",
+    fl: "weergavenaam,gekoppeld_perceel,centroide_ll,postcode,huis_nlt,huisnummer,adresseerbaarobject_id",
   });
   params.append("fq", "type:adres");
   params.append("fq", areaFq);
@@ -1119,6 +1124,7 @@ export async function fetchAreaParcels(options: {
         postcode?: string;
         huis_nlt?: string;
         huisnummer?: number;
+        adresseerbaarobject_id?: string;
       }>;
     };
   }>(`${PDOK_FREE_URL}?${params.toString()}`, signal, 600);
@@ -1139,6 +1145,7 @@ export async function fetchAreaParcels(options: {
         postcode: doc.postcode,
         huisnummer:
           doc.huis_nlt ?? (doc.huisnummer ? String(doc.huisnummer) : undefined),
+        adresseerbaarobjectId: doc.adresseerbaarobject_id,
         centroidLngLat: pt,
       });
       if (byParcelCode.size >= limit) break;
@@ -1146,8 +1153,35 @@ export async function fetchAreaParcels(options: {
     if (byParcelCode.size >= limit) break;
   }
 
+  const parcels = Array.from(byParcelCode.values());
+
+  // Verrijk parallel: 1-2 gebatchte BAG WFS calls voor binnenruimte-m² + BRK perceel-m²
+  const bagIds = parcels
+    .map((p) => p.adresseerbaarobjectId)
+    .filter((id): id is string => Boolean(id));
+
+  const brkLimit = pLimit(8);
+  const [bagAreaMap, brkAreas] = await Promise.all([
+    fetchBagOppervlaktesByIds(bagIds, signal),
+    Promise.all(
+      parcels.map((p) =>
+        brkLimit(() =>
+          fetchBrkPerceelOppervlakteM2(p.kadastraleAanduiding, signal)
+        )
+      )
+    ),
+  ]);
+
+  for (let i = 0; i < parcels.length; i++) {
+    const p = parcels[i];
+    p.perceelOppervlakteM2 = brkAreas[i] ?? null;
+    p.woonOppervlakteM2 = p.adresseerbaarobjectId
+      ? (bagAreaMap.get(p.adresseerbaarobjectId) ?? null)
+      : null;
+  }
+
   return {
-    parcels: Array.from(byParcelCode.values()),
+    parcels,
     totalFound,
     hasMore: start + docs.length < totalFound,
   };

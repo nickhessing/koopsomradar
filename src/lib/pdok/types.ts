@@ -32,6 +32,10 @@ export interface PdokLookupDoc {
   gemeentenaam?: string;
   provincienaam?: string;
   nummeraanduiding_id?: string;
+  adresseerbaarobject_id?: string;
+  /** Verrijkt vanuit BRK / BAG */
+  perceelOppervlakteM2?: number | null;
+  woonOppervlakteM2?: number | null;
 }
 
 export interface PdokLookupResponse {
@@ -48,7 +52,11 @@ export interface SelectedParcel {
   akrGemeenteCode?: string;
   sectie?: string;
   perceelnummer?: number;
+  /** Kadastrale perceeloppervlakte in m² (BRK) */
   oppervlakte?: number;
+  /** Gebruiksoppervlakte / binnenruimte in m² (BAG verblijfsobject) */
+  woonOppervlakteM2?: number | null;
+  adresseerbaarobjectId?: string;
   soortGrootte?: string;
   bagAdres?: string;
   postcode?: string;

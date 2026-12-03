@@ -15,9 +15,11 @@ import {
 import type { PdokLookupDoc, SelectedParcel } from "@/lib/pdok/types";
 import type { PortfolioParcelItem } from "@/lib/data/types";
 import {
+  computeEuroPerM2,
   formatAreaM2,
   formatDutchDate,
   formatEuroFromCents,
+  formatEuroPerM2,
 } from "@/lib/utils";
 import {
   Button,
@@ -64,13 +66,21 @@ export function SelectionPanel({
   onDismissLookup,
   onDismissFeedback,
 }: SelectionPanelProps) {
-  const totalAreaM2 = React.useMemo(
+  const { totalPerceelM2, totalWoonM2 } = React.useMemo(
     () =>
       selectedParcels.reduce(
-        (acc, p) => acc + (p.oppervlakte && p.oppervlakte > 0 ? p.oppervlakte : 0),
-        0
+        (acc, p) => {
+          const entry = portfolioByCode[p.kadastraleAanduiding];
+          const perceelM2 = p.oppervlakte ?? entry?.perceelOppervlakteM2 ?? 0;
+          const woonM2 = p.woonOppervlakteM2 ?? entry?.woonOppervlakteM2 ?? 0;
+          return {
+            totalPerceelM2: acc.totalPerceelM2 + (perceelM2 > 0 ? perceelM2 : 0),
+            totalWoonM2: acc.totalWoonM2 + (woonM2 > 0 ? woonM2 : 0),
+          };
+        },
+        { totalPerceelM2: 0, totalWoonM2: 0 }
       ),
-    [selectedParcels]
+    [selectedParcels, portfolioByCode]
   );
 
   const allSelectedFollowed =
@@ -103,9 +113,11 @@ export function SelectionPanel({
                 }`
               : "Gevonden locatie"}
           </h2>
-          {totalAreaM2 > 0 && (
+          {(totalPerceelM2 > 0 || totalWoonM2 > 0) && (
             <p className="mt-0.5 font-mono text-[11px] text-slate-400 tabular-nums">
-              {formatAreaM2(totalAreaM2)}
+              {totalPerceelM2 > 0 ? `Perceel ${formatAreaM2(totalPerceelM2)}` : ""}
+              {totalPerceelM2 > 0 && totalWoonM2 > 0 ? " · " : ""}
+              {totalWoonM2 > 0 ? `Binnen ${formatAreaM2(totalWoonM2)}` : ""}
             </p>
           )}
         </div>
@@ -134,11 +146,21 @@ export function SelectionPanel({
               <p className="truncate text-xs font-medium text-slate-800">
                 {activeLookup.weergavenaam}
               </p>
-              {activeLookup.gemeentenaam && (
-                <p className="text-[11px] text-slate-400">
-                  {activeLookup.gemeentenaam}
-                </p>
-              )}
+              <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-slate-400">
+                {activeLookup.gemeentenaam && (
+                  <span>{activeLookup.gemeentenaam}</span>
+                )}
+                {activeLookup.perceelOppervlakteM2 ? (
+                  <span className="font-mono tabular-nums">
+                    · Perceel {formatAreaM2(activeLookup.perceelOppervlakteM2)}
+                  </span>
+                ) : null}
+                {activeLookup.woonOppervlakteM2 ? (
+                  <span className="font-mono tabular-nums">
+                    · Binnen {formatAreaM2(activeLookup.woonOppervlakteM2)}
+                  </span>
+                ) : null}
+              </div>
             </div>
           </div>
           {selectedParcels.length > 0 && (
@@ -170,6 +192,12 @@ export function SelectionPanel({
               const unlockedDate = portfolioEntry?.unlockedTransactiedatum ?? null;
               const hasMutation = portfolioEntry?.hasUnreadMutation ?? false;
               const bagAddress = parcel.bagAdres ?? portfolioEntry?.bagAdres;
+              const perceelM2 =
+                parcel.oppervlakte ?? portfolioEntry?.perceelOppervlakteM2 ?? null;
+              const woonM2 =
+                parcel.woonOppervlakteM2 ?? portfolioEntry?.woonOppervlakteM2 ?? null;
+              const euroPerWoonM2 = computeEuroPerM2(unlockedCents, woonM2);
+              const euroPerPerceelM2 = computeEuroPerM2(unlockedCents, perceelM2);
 
               const dotTone = hasMutation
                 ? "mutation"
@@ -200,9 +228,14 @@ export function SelectionPanel({
                       <span className="font-mono text-slate-500">
                         {parcel.kadastraleAanduiding}
                       </span>
-                      {parcel.oppervlakte ? (
+                      {perceelM2 ? (
                         <span className="font-mono tabular-nums">
-                          · {formatAreaM2(parcel.oppervlakte)}
+                          · Perceel {formatAreaM2(perceelM2)}
+                        </span>
+                      ) : null}
+                      {woonM2 ? (
+                        <span className="font-mono tabular-nums">
+                          · Binnen {formatAreaM2(woonM2)}
                         </span>
                       ) : null}
                       {hasMutation && (
@@ -213,13 +246,23 @@ export function SelectionPanel({
                     </div>
 
                     {unlockedCents != null && (
-                      <div className="mt-1.5 flex items-center gap-2 pl-4">
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4">
                         <span className="font-mono text-[13px] font-semibold text-emerald-700 tabular-nums">
                           {formatEuroFromCents(unlockedCents)}
                         </span>
+                        {euroPerWoonM2 != null && (
+                          <span className="font-mono text-[10.5px] text-slate-500 tabular-nums">
+                            {formatEuroPerM2(euroPerWoonM2)} bin.
+                          </span>
+                        )}
+                        {euroPerPerceelM2 != null && (
+                          <span className="font-mono text-[10.5px] text-slate-400 tabular-nums">
+                            · {formatEuroPerM2(euroPerPerceelM2)} perc.
+                          </span>
+                        )}
                         {unlockedDate && (
                           <span className="text-[11px] text-slate-400">
-                            {formatDutchDate(unlockedDate)}
+                            · {formatDutchDate(unlockedDate)}
                           </span>
                         )}
                       </div>

@@ -9,6 +9,8 @@ const ParcelMetadataSchema = z.object({
   bagAdres: z.string().max(255).nullable().optional(),
   postcode: z.string().max(16).nullable().optional(),
   huisnummer: z.string().max(32).nullable().optional(),
+  perceelOppervlakteM2: z.number().finite().positive().nullable().optional(),
+  woonOppervlakteM2: z.number().finite().positive().nullable().optional(),
   centroidMercator: z
     .object({
       x: z.number().finite(),
@@ -52,11 +54,14 @@ export async function POST(request: NextRequest) {
             bagAdres: p.bagAdres ?? null,
             postcode: p.postcode ?? null,
             huisnummer: p.huisnummer ?? null,
+            perceelOppervlakteM2: p.perceelOppervlakteM2 ?? null,
+            woonOppervlakteM2: p.woonOppervlakteM2 ?? null,
             centroidMercator:
               p.centroidMercator ??
               (p.centroidLngLat
                 ? lngLatToWebMercator(p.centroidLngLat[0], p.centroidLngLat[1])
                 : undefined),
+            centroidLngLat: p.centroidLngLat,
           }))
         : (parsed.data.kadastraleAanduidingen ?? []).map((code) => ({
             kadastraleAanduiding: code,

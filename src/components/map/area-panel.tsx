@@ -36,7 +36,12 @@ interface AreaPanelProps {
   portfolioParcels: PortfolioParcelItem[];
   ephemeralUnlocks?: Record<
     string,
-    { koopsomCents: number; transactiedatum: string | null }
+    {
+      koopsomCents: number;
+      transactiedatum: string | null;
+      perceelOppervlakteM2?: number | null;
+      woonOppervlakteM2?: number | null;
+    }
   >;
   unlockingCode?: string | null;
   isBulkUnlockPending?: boolean;

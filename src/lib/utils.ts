@@ -53,6 +53,36 @@ export function formatEuroFromCents(cents: number | bigint): string {
 }
 
 /**
+ * Berekent prijs per m² in hele euro's vanuit koopsom (eurocenten) en oppervlakte (m²).
+ */
+export function computeEuroPerM2(
+  koopsomCents?: number | bigint | null,
+  areaM2?: number | null
+): number | null {
+  if (
+    koopsomCents == null ||
+    areaM2 == null ||
+    !Number.isFinite(areaM2) ||
+    areaM2 <= 0
+  ) {
+    return null;
+  }
+  const euros = Number(koopsomCents) / 100;
+  if (!Number.isFinite(euros) || euros <= 0) return null;
+  return Math.round(euros / areaM2);
+}
+
+/**
+ * Formatteert een bedrag per m² naar compacte Nederlandse notatie (bijv. € 4.250/m²).
+ */
+export function formatEuroPerM2(eurosPerM2?: number | null): string {
+  if (eurosPerM2 == null || !Number.isFinite(eurosPerM2) || eurosPerM2 <= 0) {
+    return "—";
+  }
+  return `€ ${Math.round(eurosPerM2).toLocaleString("nl-NL")}/m²`;
+}
+
+/**
  * Formatteert een ISO datumstring (YYYY-MM-DD) naar Nederlandse datum (bijv. 28 nov 2026).
  */
 export function formatDutchDate(isoDate?: string | null): string {

@@ -70,6 +70,9 @@ export interface AreaLinkedParcel {
   bagAdres: string;
   postcode?: string;
   huisnummer?: string;
+  adresseerbaarobjectId?: string;
+  perceelOppervlakteM2?: number | null;
+  woonOppervlakteM2?: number | null;
   centroidLngLat: [number, number];
 }
 

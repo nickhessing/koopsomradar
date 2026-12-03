@@ -24,7 +24,11 @@ import {
 } from "@/components/map/cadastral-map";
 import { DashboardSubnav } from "@/components/dashboard/dashboard-subnav";
 import { AreaParcelsList } from "@/components/areas/area-parcels-list";
-import type { BasemapMode, MapAreaOverlayItem } from "@/lib/pdok/map-config";
+import type {
+  BasemapMode,
+  MapAreaOverlayItem,
+  PriceColorMetric,
+} from "@/lib/pdok/map-config";
 import type { PortfolioParcelItem, ViewportBBox3857 } from "@/lib/data/types";
 import {
   AREA_LEVEL_META,
@@ -57,8 +61,11 @@ import {
 } from "@/components/ui";
 import {
   cn,
+  computeEuroPerM2,
+  formatAreaM2,
   formatDutchDate,
   formatEuroFromCents,
+  formatEuroPerM2,
   lngLatToWebMercator,
 } from "@/lib/utils";
 
@@ -86,6 +93,8 @@ export function PortfolioDashboard() {
 
   const [mobileView, setMobileView] = React.useState<MobileView>("list");
   const [basemapMode, setBasemapMode] = React.useState<BasemapMode>("brt");
+  const [colorMetric, setColorMetric] =
+    React.useState<PriceColorMetric>("koopsom");
   const [viewportBBox, setViewportBBox] = React.useState<ViewportBBox3857 | null>(
     null
   );
@@ -183,6 +192,8 @@ export function PortfolioDashboard() {
         centroidLngLat: p.centroidLngLat,
         unlockedKoopsomCents: p.unlockedKoopsomCents,
         unlockedTransactiedatum: p.unlockedTransactiedatum,
+        perceelOppervlakteM2: p.perceelOppervlakteM2,
+        woonOppervlakteM2: p.woonOppervlakteM2,
         hasUnreadMutation: p.hasUnreadMutation,
         isFollowed: p.isFollowed,
         isSelected: focusedCode === p.kadastraleAanduiding,
@@ -255,7 +266,10 @@ export function PortfolioDashboard() {
           bagAdres: p.bagAdres,
           postcode: p.postcode,
           huisnummer: p.huisnummer,
+          perceelOppervlakteM2: p.perceelOppervlakteM2,
+          woonOppervlakteM2: p.woonOppervlakteM2,
           centroidMercator: p.centroidMercator,
+          centroidLngLat: p.centroidLngLat,
         })),
         {
           onSuccess: (res) => {
@@ -291,7 +305,10 @@ export function PortfolioDashboard() {
             bagAdres: parcel.bagAdres,
             postcode: parcel.postcode,
             huisnummer: parcel.huisnummer,
+            perceelOppervlakteM2: parcel.perceelOppervlakteM2,
+            woonOppervlakteM2: parcel.woonOppervlakteM2,
             centroidMercator: mercator,
+            centroidLngLat: parcel.centroidLngLat,
           },
         ],
         {
@@ -745,6 +762,18 @@ export function PortfolioDashboard() {
                                     <span className="font-mono text-slate-500">
                                       {parcel.kadastraleAanduiding}
                                     </span>
+                                    {parcel.perceelOppervlakteM2 ? (
+                                      <span className="font-mono tabular-nums">
+                                        · Perceel{" "}
+                                        {formatAreaM2(parcel.perceelOppervlakteM2)}
+                                      </span>
+                                    ) : null}
+                                    {parcel.woonOppervlakteM2 ? (
+                                      <span className="font-mono tabular-nums">
+                                        · Binnen{" "}
+                                        {formatAreaM2(parcel.woonOppervlakteM2)}
+                                      </span>
+                                    ) : null}
                                     {parcel.hasUnreadMutation &&
                                       parcel.unlockedKoopsomCents != null && (
                                         <span className="font-mono text-emerald-700 tabular-nums">
@@ -774,6 +803,28 @@ export function PortfolioDashboard() {
                                           parcel.unlockedKoopsomCents
                                         )}
                                       </div>
+                                      {(() => {
+                                        const activeArea =
+                                          colorMetric === "per_m2_perceel"
+                                            ? parcel.perceelOppervlakteM2
+                                            : parcel.woonOppervlakteM2 ??
+                                              parcel.perceelOppervlakteM2;
+                                        const perM2 = computeEuroPerM2(
+                                          parcel.unlockedKoopsomCents,
+                                          activeArea
+                                        );
+                                        if (perM2 == null) return null;
+                                        const isPerc =
+                                          colorMetric === "per_m2_perceel" ||
+                                          (!parcel.woonOppervlakteM2 &&
+                                            parcel.perceelOppervlakteM2);
+                                        return (
+                                          <div className="font-mono text-[10px] font-medium text-slate-500 tabular-nums">
+                                            {formatEuroPerM2(perM2)}{" "}
+                                            {isPerc ? "perc." : "bin."}
+                                          </div>
+                                        );
+                                      })()}
                                       {parcel.unlockedTransactiedatum && (
                                         <div className="text-[10px] text-slate-400 tabular-nums">
                                           {formatDutchDate(
@@ -848,6 +899,8 @@ export function PortfolioDashboard() {
             portfolioLookup={portfolioLookup}
             overviewPoints={overviewPoints}
             areaOverlays={areaOverlays}
+            colorMetric={colorMetric}
+            onColorMetricChange={setColorMetric}
             showLegend={true}
             onViewportChange={setViewportBBox}
             onOneClickUnlockMutation={(parcel) => handleUnlockItems([parcel])}

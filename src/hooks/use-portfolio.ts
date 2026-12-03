@@ -127,6 +127,8 @@ export function useFollowParcelsMutation() {
             bagAdres: p.bagAdres ?? null,
             postcode: p.postcode ?? null,
             huisnummer: p.huisnummer ?? null,
+            perceelOppervlakteM2: p.perceelOppervlakteM2 ?? null,
+            woonOppervlakteM2: p.woonOppervlakteM2 ?? null,
             centroidMercator: p.centroidMercator,
             centroidLngLat: p.centroidLngLat ?? [4.8937, 52.3733],
             unlockedKoopsomCents: null,
@@ -337,6 +339,9 @@ export function useBulkUnlockMutation() {
               hit.transactiedatum ?? p.unlockedTransactiedatum,
             unlockedRechtensituatieDatum:
               hit.rechtensituatieDatum ?? p.unlockedRechtensituatieDatum,
+            perceelOppervlakteM2:
+              hit.perceelOppervlakteM2 ?? p.perceelOppervlakteM2,
+            woonOppervlakteM2: hit.woonOppervlakteM2 ?? p.woonOppervlakteM2,
           };
         });
         return {

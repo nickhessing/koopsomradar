@@ -36,6 +36,10 @@ export interface PortfolioParcelItem {
   bagAdres: string | null;
   postcode: string | null;
   huisnummer: string | null;
+  /** Kadastrale perceeloppervlakte in m² (BRK) */
+  perceelOppervlakteM2: number | null;
+  /** Gebruiksoppervlakte / binnenruimte in m² (BAG verblijfsobject) */
+  woonOppervlakteM2: number | null;
   centroidLngLat: [number, number];
   centroidMercator: { x: number; y: number };
   /** Uitsluitend gevuld indien door deze gebruiker ontgrendeld (eurocenten) */
@@ -60,6 +64,8 @@ export interface FollowParcelInput {
   bagAdres?: string | null;
   postcode?: string | null;
   huisnummer?: string | null;
+  perceelOppervlakteM2?: number | null;
+  woonOppervlakteM2?: number | null;
   centroidMercator: { x: number; y: number };
   centroidLngLat?: [number, number];
 }
@@ -69,7 +75,10 @@ export interface BulkUnlockParcelInput {
   bagAdres?: string | null;
   postcode?: string | null;
   huisnummer?: string | null;
+  perceelOppervlakteM2?: number | null;
+  woonOppervlakteM2?: number | null;
   centroidMercator?: { x: number; y: number };
+  centroidLngLat?: [number, number];
 }
 
 export interface BulkUnlockItemResult {
@@ -79,6 +88,8 @@ export interface BulkUnlockItemResult {
   koopsomCents: number | null;
   transactiedatum: string | null;
   rechtensituatieDatum: string | null;
+  perceelOppervlakteM2?: number | null;
+  woonOppervlakteM2?: number | null;
   error?: string;
 }
 

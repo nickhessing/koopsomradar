@@ -22,8 +22,10 @@ import {
   MIN_PARCEL_INTERACTION_ZOOM,
   OVERVIEW_LAYER_IDS,
   OVERVIEW_SOURCE_ID,
+  PRICE_COLOR_METRIC_META,
   PRICE_LEGEND_GRADIENT,
   computeDynamicPriceScale,
+  computeMetricValueEuro,
   ensureAreaOverlayLayers,
   ensureBrkCadastralLayers,
   ensureOverviewLayers,
@@ -37,14 +39,17 @@ import {
   type MapAreaOverlayItem,
   type OverviewParcelPoint,
   type ParcelLayerVisualState,
+  type PriceColorMetric,
 } from "@/lib/pdok/map-config";
 import type { SelectedParcel } from "@/lib/pdok/types";
 import type { PortfolioParcelItem, ViewportBBox3857 } from "@/lib/data/types";
 import {
   cn,
+  computeEuroPerM2,
   formatAreaM2,
   formatDutchDate,
   formatEuroFromCents,
+  formatEuroPerM2,
   lngLatToWebMercator,
 } from "@/lib/utils";
 
@@ -74,6 +79,9 @@ interface CadastralMapProps {
   areaOverlays?: MapAreaOverlayItem[];
   /** Toon kaartlegenda (blauw / groenschaal / mutatie-pulse) */
   showLegend?: boolean;
+  /** Optioneel gecontroleerde kleurschaal-modus: koopsom, €/m² binnenruimte of €/m² perceel */
+  colorMetric?: PriceColorMetric;
+  onColorMetricChange?: (metric: PriceColorMetric) => void;
   onToggleParcel?: (parcel: SelectedParcel, durationMs: number) => void;
   onSelectParcelsBatch?: (parcels: SelectedParcel[], durationMs: number) => void;
   onOneClickUnlockMutation?: (parcel: PortfolioParcelItem) => void;
@@ -90,7 +98,8 @@ interface MarqueeRect {
 interface HoveredInfo {
   kadastraleAanduiding: string;
   gemeente?: string;
-  oppervlakte?: number;
+  perceelOppervlakteM2?: number | null;
+  woonOppervlakteM2?: number | null;
   unlockedKoopsomCents?: number | null;
   unlockedTransactiedatum?: string | null;
   mutationParcel?: PortfolioParcelItem;
@@ -107,6 +116,11 @@ const EMPTY_PRICE_MAP: Record<string, number> = {};
 const EMPTY_PARCEL_RECORD: Record<string, PortfolioParcelItem> = {};
 const EMPTY_OVERVIEW_POINTS: OverviewParcelPoint[] = [];
 const EMPTY_AREA_OVERLAYS: MapAreaOverlayItem[] = [];
+const COLOR_METRIC_ORDER: PriceColorMetric[] = [
+  "koopsom",
+  "per_m2_woon",
+  "per_m2_perceel",
+];
 
 function extractViewportBBox3857(map: MapLibreMap): ViewportBBox3857 {
   const bounds = map.getBounds();
@@ -133,6 +147,8 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       overviewPoints = EMPTY_OVERVIEW_POINTS,
       areaOverlays = EMPTY_AREA_OVERLAYS,
       showLegend = false,
+      colorMetric: controlledColorMetric,
+      onColorMetricChange,
       onToggleParcel,
       onSelectParcelsBatch,
       onOneClickUnlockMutation,
@@ -145,6 +161,17 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     const appliedBasemapRef = React.useRef<BasemapMode | null>(null);
     const hoveredFeatureIdRef = React.useRef<string | number | null>(null);
 
+    const [internalColorMetric, setInternalColorMetric] =
+      React.useState<PriceColorMetric>("koopsom");
+    const activeColorMetric = controlledColorMetric ?? internalColorMetric;
+    const handleChangeColorMetric = React.useCallback(
+      (nextMetric: PriceColorMetric) => {
+        setInternalColorMetric(nextMetric);
+        onColorMetricChange?.(nextMetric);
+      },
+      [onColorMetricChange]
+    );
+
     const mutationIds = React.useMemo(
       () => Object.keys(mutationParcels),
       [mutationParcels]
@@ -154,51 +181,109 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       [number, number, number, number] | null
     >(null);
 
-    // Dynamische kleurschaal berekend uit zichtbare ontgrendelde koopsommen in de huidige kaart-viewport
+    // Bereken voor elk ontgrendeld perceel de actieve waarde (koopsom, €/m² binnen of €/m² perceel)
+    const activeMetricPriceMap = React.useMemo(() => {
+      if (activeColorMetric === "koopsom") {
+        return unlockedPriceMap;
+      }
+
+      const out: Record<string, number> = {};
+      const seen = new Set<string>();
+
+      for (const pt of overviewPoints) {
+        seen.add(pt.kadastraleAanduiding);
+        const val = computeMetricValueEuro(
+          {
+            koopsomCents: pt.unlockedKoopsomCents,
+            perceelOppervlakteM2: pt.perceelOppervlakteM2,
+            woonOppervlakteM2: pt.woonOppervlakteM2,
+          },
+          activeColorMetric
+        );
+        if (val != null && val > 0) {
+          out[pt.kadastraleAanduiding] = val;
+        }
+      }
+
+      for (const [code, entry] of Object.entries(portfolioLookup)) {
+        if (seen.has(code)) continue;
+        const val = computeMetricValueEuro(
+          {
+            koopsomCents: entry.unlockedKoopsomCents,
+            perceelOppervlakteM2: entry.perceelOppervlakteM2,
+            woonOppervlakteM2: entry.woonOppervlakteM2,
+          },
+          activeColorMetric
+        );
+        if (val != null && val > 0) {
+          out[code] = val;
+        }
+      }
+
+      return out;
+    }, [activeColorMetric, unlockedPriceMap, overviewPoints, portfolioLookup]);
+
+    // Dynamische kleurschaal berekend uit zichtbare ontgrendelde waarden in de huidige kaart-viewport
     const dynamicPriceScale = React.useMemo(() => {
-      const visiblePrices: number[] = [];
-      const allPortfolioPrices: number[] = [];
+      const visibleValues: number[] = [];
+      const allPortfolioValues: number[] = [];
 
       if (overviewPoints.length > 0) {
         for (const pt of overviewPoints) {
           if (pt.hasUnreadMutation) continue;
-          if (pt.unlockedKoopsomCents == null || pt.unlockedKoopsomCents <= 0) {
-            continue;
-          }
-          const priceEuro = pt.unlockedKoopsomCents / 100;
-          allPortfolioPrices.push(priceEuro);
+          const val = computeMetricValueEuro(
+            {
+              koopsomCents: pt.unlockedKoopsomCents,
+              perceelOppervlakteM2: pt.perceelOppervlakteM2,
+              woonOppervlakteM2: pt.woonOppervlakteM2,
+            },
+            activeColorMetric
+          );
+          if (val == null || val <= 0) continue;
+
+          allPortfolioValues.push(val);
 
           if (viewportLngLatBounds) {
             const [west, south, east, north] = viewportLngLatBounds;
             const [lng, lat] = pt.centroidLngLat;
             if (lng >= west && lng <= east && lat >= south && lat <= north) {
-              visiblePrices.push(priceEuro);
+              visibleValues.push(val);
             }
           }
         }
       } else {
-        for (const [code, euro] of Object.entries(unlockedPriceMap)) {
-          if (!mutationParcels[code] && euro > 0) {
-            allPortfolioPrices.push(euro);
+        for (const [code, val] of Object.entries(activeMetricPriceMap)) {
+          if (!mutationParcels[code] && val > 0) {
+            allPortfolioValues.push(val);
           }
         }
       }
 
-      return computeDynamicPriceScale(visiblePrices, allPortfolioPrices);
-    }, [overviewPoints, viewportLngLatBounds, unlockedPriceMap, mutationParcels]);
+      return computeDynamicPriceScale(
+        visibleValues,
+        allPortfolioValues,
+        activeColorMetric
+      );
+    }, [
+      overviewPoints,
+      viewportLngLatBounds,
+      activeMetricPriceMap,
+      mutationParcels,
+      activeColorMetric,
+    ]);
 
     const visualState = React.useMemo<ParcelLayerVisualState>(
       () => ({
         selectedIds,
         followedIds,
-        unlockedPriceMap,
+        unlockedPriceMap: activeMetricPriceMap,
         mutationIds,
         priceStops: dynamicPriceScale.stops,
       }),
       [
         selectedIds,
         followedIds,
-        unlockedPriceMap,
+        activeMetricPriceMap,
         mutationIds,
         dynamicPriceScale.stops,
       ]
@@ -206,6 +291,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
 
     // Refs voor stabiele MapLibre callbacks zonder re-init
     const visualStateRef = React.useRef<ParcelLayerVisualState>(visualState);
+    const activeColorMetricRef = React.useRef<PriceColorMetric>(activeColorMetric);
     const overviewPointsRef = React.useRef<OverviewParcelPoint[]>(overviewPoints);
     const areaOverlaysRef = React.useRef<MapAreaOverlayItem[]>(areaOverlays);
     const interactionModeRef = React.useRef<InteractionMode>(interactionMode);
@@ -218,6 +304,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     const onViewportChangeRef = React.useRef(onViewportChange);
 
     visualStateRef.current = visualState;
+    activeColorMetricRef.current = activeColorMetric;
     overviewPointsRef.current = overviewPoints;
     areaOverlaysRef.current = areaOverlays;
     interactionModeRef.current = interactionMode;
@@ -360,7 +447,8 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               map,
               basemapModeRef.current,
               overviewPointsRef.current,
-              visualStateRef.current.priceStops
+              visualStateRef.current.priceStops,
+              activeColorMetricRef.current
             );
             ensureAreaOverlayLayers(
               map,
@@ -452,10 +540,18 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
             const mutationParcel = mutationParcelsRef.current[code];
             const portfolioEntry = portfolioLookupRef.current[code];
             const koopsomCents = Number(props.koopsomCents ?? 0);
+            const propPerceelM2 = Number(props.perceelOppervlakteM2 ?? 0);
+            const propWoonM2 = Number(props.woonOppervlakteM2 ?? 0);
 
             setHoveredInfo({
               kadastraleAanduiding: code,
               gemeente: String(props.bagAdres ?? "") || undefined,
+              perceelOppervlakteM2:
+                portfolioEntry?.perceelOppervlakteM2 ??
+                (propPerceelM2 > 0 ? propPerceelM2 : null),
+              woonOppervlakteM2:
+                portfolioEntry?.woonOppervlakteM2 ??
+                (propWoonM2 > 0 ? propWoonM2 : null),
               unlockedKoopsomCents:
                 portfolioEntry?.unlockedKoopsomCents ??
                 (koopsomCents > 0 ? koopsomCents : null),
@@ -539,7 +635,11 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               setHoveredInfo({
                 kadastraleAanduiding: parsed.kadastraleAanduiding,
                 gemeente: parsed.kadastraleGemeente,
-                oppervlakte: parsed.oppervlakte,
+                perceelOppervlakteM2:
+                  parsed.oppervlakte ??
+                  portfolioEntry?.perceelOppervlakteM2 ??
+                  null,
+                woonOppervlakteM2: portfolioEntry?.woonOppervlakteM2 ?? null,
                 unlockedKoopsomCents: portfolioEntry?.unlockedKoopsomCents ?? null,
                 unlockedTransactiedatum:
                   portfolioEntry?.unlockedTransactiedatum ?? null,
@@ -666,8 +766,8 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     React.useEffect(() => {
       const map = mapRef.current;
       if (!map) return;
-      syncOverviewPoints(map, overviewPoints);
-    }, [overviewPoints]);
+      syncOverviewPoints(map, overviewPoints, activeColorMetric);
+    }, [overviewPoints, activeColorMetric]);
 
     // Synchroniseer gebiedsgrenzen (steden, wijken, buurten, PC4, PC6) op de GPU
     React.useEffect(() => {
@@ -928,7 +1028,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
         )}
 
         {/* Linksonder: Zoom-pill (bij z < 17) + Compacte Legenda + Hover Readout */}
-        <div className="pointer-events-none absolute bottom-11 left-3 z-20 flex max-w-[calc(100%-4.5rem)] flex-col items-start gap-2 sm:bottom-3 sm:max-w-[calc(100%-15rem)]">
+        <div className="pointer-events-none absolute bottom-12 left-3 z-20 flex max-w-[calc(100%-4.5rem)] flex-col items-start gap-2 sm:bottom-3 sm:max-w-[calc(100%-15rem)]">
           {!isStyleLoading && !mapError && isBelowParcelZoom && (
             <button
               type="button"
@@ -990,14 +1090,38 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               {hoveredInfo.gemeente && (
                 <span className="text-slate-500">{hoveredInfo.gemeente}</span>
               )}
-              {hoveredInfo.oppervlakte ? (
+              {hoveredInfo.perceelOppervlakteM2 ? (
                 <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                  {formatAreaM2(hoveredInfo.oppervlakte)}
+                  Perceel {formatAreaM2(hoveredInfo.perceelOppervlakteM2)}
+                </span>
+              ) : null}
+              {hoveredInfo.woonOppervlakteM2 ? (
+                <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                  Binnen {formatAreaM2(hoveredInfo.woonOppervlakteM2)}
                 </span>
               ) : null}
               {hoveredInfo.unlockedKoopsomCents != null && (
                 <span className="font-mono text-[11px] font-semibold text-emerald-700 tabular-nums">
                   {formatEuroFromCents(hoveredInfo.unlockedKoopsomCents)}
+                  {(() => {
+                    const m2Area =
+                      activeColorMetric === "per_m2_perceel"
+                        ? hoveredInfo.perceelOppervlakteM2
+                        : hoveredInfo.woonOppervlakteM2 ??
+                          hoveredInfo.perceelOppervlakteM2;
+                    const perM2 = computeEuroPerM2(
+                      hoveredInfo.unlockedKoopsomCents,
+                      m2Area
+                    );
+                    if (perM2 == null) return "";
+                    const unitTag =
+                      activeColorMetric === "per_m2_perceel" ||
+                      (!hoveredInfo.woonOppervlakteM2 &&
+                        hoveredInfo.perceelOppervlakteM2)
+                        ? " perc."
+                        : " bin.";
+                    return ` (${formatEuroPerM2(perM2)}${unitTag})`;
+                  })()}
                   {hoveredInfo.unlockedTransactiedatum
                     ? ` · ${formatDutchDate(hoveredInfo.unlockedTransactiedatum)}`
                     : ""}
@@ -1011,35 +1135,67 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               id="map-price-legend"
               title={
                 dynamicPriceScale.scope === "viewport"
-                  ? `Dynamische kleurschaal o.b.v. ${dynamicPriceScale.sampleCount} ${
+                  ? `Dynamische kleurschaal (${PRICE_COLOR_METRIC_META[activeColorMetric].description}) o.b.v. ${dynamicPriceScale.sampleCount} ${
                       dynamicPriceScale.sampleCount === 1
-                        ? "zichtbare koopsom"
-                        : "zichtbare koopsommen"
+                        ? "zichtbaar perceel"
+                        : "zichtbare percelen"
                     } in beeld`
-                  : "Kleurschaal koopsommen"
+                  : `Kleurschaal: ${PRICE_COLOR_METRIC_META[activeColorMetric].description}`
               }
-              className="pointer-events-auto flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-slate-200/80 bg-white/94 px-3 py-1.5 text-[11px] text-slate-600 shadow-[0_2px_12px_rgba(15,23,42,0.06)] backdrop-blur-md"
+              className="pointer-events-auto inline-flex flex-col items-start gap-1.5 rounded-xl border border-slate-200/80 bg-white/95 px-2.5 py-1.5 text-[11px] text-slate-600 shadow-[0_2px_12px_rgba(15,23,42,0.06)] backdrop-blur-md"
             >
-              <span className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-blue-600" />
-                Gevolgd
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-amber-500" />
-                Mutatie
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="font-mono text-[10px] text-slate-500 tabular-nums">
-                  {dynamicPriceScale.minLabel}
+              {/* 3-weg kleurschaal-kiezer: Koopsom | €/m² binnen | €/m² perceel */}
+              <div
+                role="radiogroup"
+                aria-label="Kleur bepalen op"
+                className="flex items-center rounded-lg bg-slate-100/90 p-0.5"
+              >
+                {COLOR_METRIC_ORDER.map((metric) => {
+                  const active = activeColorMetric === metric;
+                  return (
+                    <button
+                      key={metric}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      data-color-metric={metric}
+                      onClick={() => handleChangeColorMetric(metric)}
+                      title={PRICE_COLOR_METRIC_META[metric].description}
+                      className={cn(
+                        "rounded-md px-2 py-0.5 text-[10.5px] font-medium whitespace-nowrap transition-all cursor-pointer",
+                        active
+                          ? "bg-slate-900 text-white shadow-xs"
+                          : "text-slate-600 hover:text-slate-950"
+                      )}
+                    >
+                      {PRICE_COLOR_METRIC_META[metric].shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <span className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-blue-600" />
+                  Gevolgd
                 </span>
-                <span
-                  className="h-2 w-16 rounded-full ring-1 ring-slate-900/10"
-                  style={{ background: PRICE_LEGEND_GRADIENT }}
-                />
-                <span className="font-mono text-[10px] font-semibold text-emerald-900 tabular-nums">
-                  {dynamicPriceScale.maxLabel}
+                <span className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-amber-500" />
+                  Mutatie
                 </span>
-              </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+                    {dynamicPriceScale.minLabel}
+                  </span>
+                  <span
+                    className="h-2 w-14 rounded-full ring-1 ring-slate-900/10 sm:w-16"
+                    style={{ background: PRICE_LEGEND_GRADIENT }}
+                  />
+                  <span className="font-mono text-[10px] font-semibold text-emerald-900 tabular-nums">
+                    {dynamicPriceScale.maxLabel}
+                  </span>
+                </span>
+              </div>
             </div>
           )}
         </div>

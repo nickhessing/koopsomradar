@@ -91,12 +91,36 @@ export const PRICE_RAMP_COLORS = [
 export const PRICE_LEGEND_GRADIENT =
   "linear-gradient(90deg, #d9f99d 0%, #86efac 25%, #22c55e 50%, #15803d 75%, #064e3b 100%)";
 
+export type PriceColorMetric = "koopsom" | "per_m2_woon" | "per_m2_perceel";
+
+export const PRICE_COLOR_METRIC_META: Record<
+  PriceColorMetric,
+  { label: string; shortLabel: string; description: string }
+> = {
+  koopsom: {
+    label: "Koopsom",
+    shortLabel: "Koopsom",
+    description: "Totale koopsom",
+  },
+  per_m2_woon: {
+    label: "Per m² binnen",
+    shortLabel: "€/m² binnen",
+    description: "Koopsom per m² binnenruimte (BAG)",
+  },
+  per_m2_perceel: {
+    label: "Per m² perceel",
+    shortLabel: "€/m² perceel",
+    description: "Koopsom per m² perceeloppervlakte (BRK)",
+  },
+};
+
 export interface PriceColorStop {
   euro: number;
   color: string;
 }
 
 export interface DynamicPriceScale {
+  metric: PriceColorMetric;
   stops: [
     PriceColorStop,
     PriceColorStop,
@@ -128,9 +152,44 @@ export function formatCompactEuro(euros: number): string {
   return `€ ${Math.round(euros)}`;
 }
 
-function buildFiveStops(minEuro: number, maxEuro: number): DynamicPriceScale["stops"] {
-  const safeMin = Math.max(1_000, Math.round(minEuro));
-  const safeMax = Math.max(safeMin + 4_000, Math.round(maxEuro));
+export function formatCompactMetricValue(
+  value: number,
+  metric: PriceColorMetric
+): string {
+  if (metric === "koopsom") {
+    return formatCompactEuro(value);
+  }
+  return `€ ${Math.round(value).toLocaleString("nl-NL")}/m²`;
+}
+
+export function computeMetricValueEuro(
+  params: {
+    koopsomCents?: number | null;
+    perceelOppervlakteM2?: number | null;
+    woonOppervlakteM2?: number | null;
+  },
+  metric: PriceColorMetric
+): number | null {
+  if (params.koopsomCents == null || params.koopsomCents <= 0) return null;
+  const euros = params.koopsomCents / 100;
+  if (!Number.isFinite(euros) || euros <= 0) return null;
+
+  if (metric === "koopsom") {
+    return euros;
+  }
+  if (metric === "per_m2_woon") {
+    const area = params.woonOppervlakteM2;
+    if (area == null || !Number.isFinite(area) || area <= 0) return null;
+    return Math.round(euros / area);
+  }
+  const area = params.perceelOppervlakteM2;
+  if (area == null || !Number.isFinite(area) || area <= 0) return null;
+  return Math.round(euros / area);
+}
+
+function buildFiveStops(minVal: number, maxVal: number): DynamicPriceScale["stops"] {
+  const safeMin = Math.max(1, Math.round(minVal));
+  const safeMax = Math.max(safeMin + 4, Math.round(maxVal));
   const span = safeMax - safeMin;
   return [
     { euro: safeMin, color: PRICE_RAMP_COLORS[0] },
@@ -141,34 +200,48 @@ function buildFiveStops(minEuro: number, maxEuro: number): DynamicPriceScale["st
   ];
 }
 
-export const DEFAULT_PRICE_SCALE: DynamicPriceScale = {
-  stops: buildFiveStops(150_000, 1_250_000),
-  minEuro: 150_000,
-  maxEuro: 1_250_000,
-  minLabel: "€ 150k",
-  midLabel: "€ 700k",
-  maxLabel: "€ 1,25M",
-  sampleCount: 0,
-  scope: "default",
-};
+function buildDefaultScale(metric: PriceColorMetric): DynamicPriceScale {
+  const [minEuro, maxEuro] =
+    metric === "per_m2_woon"
+      ? [2_500, 7_500]
+      : metric === "per_m2_perceel"
+        ? [500, 3_500]
+        : [150_000, 1_250_000];
+  const midEuro = Math.round((minEuro + maxEuro) / 2);
+  return {
+    metric,
+    stops: buildFiveStops(minEuro, maxEuro),
+    minEuro,
+    maxEuro,
+    minLabel: formatCompactMetricValue(minEuro, metric),
+    midLabel: formatCompactMetricValue(midEuro, metric),
+    maxLabel: formatCompactMetricValue(maxEuro, metric),
+    sampleCount: 0,
+    scope: "default",
+  };
+}
+
+export const DEFAULT_PRICE_SCALE: DynamicPriceScale = buildDefaultScale("koopsom");
 
 /**
  * Berekent een dynamische, uitschieter-bestendige kleurschaal op basis van de
- * koopsommen die op dit moment zichtbaar zijn binnen de kaart-viewport.
+ * koopsommen (of €/m² binnenruimte / €/m² perceel) die zichtbaar zijn binnen
+ * de huidige kaart-viewport.
  *
- * Voorbeeld: bij huizen tussen € 405k en € 495k in beeld schaalt de legenda
- * automatisch naar € 400k — € 500k zodat het volledige 5-staps kleurspectrum
- * benut wordt voor het zichtbare prijsverschil.
+ * Voorbeeld:
+ * - Koopsom: huizen tussen € 405k en € 495k -> € 400k — € 500k over alle 5 kleurstops
+ * - Per m² binnen: huizen tussen € 4.100/m² en € 5.200/m² -> € 4.000/m² — € 5.250/m²
  */
 export function computeDynamicPriceScale(
-  viewportPricesEuro: number[],
-  fallbackPortfolioPricesEuro: number[] = []
+  viewportValues: number[],
+  fallbackPortfolioValues: number[] = [],
+  metric: PriceColorMetric = "koopsom"
 ): DynamicPriceScale {
-  const cleanViewport = viewportPricesEuro
+  const cleanViewport = viewportValues
     .filter((v) => Number.isFinite(v) && v > 0)
     .sort((a, b) => a - b);
 
-  const cleanFallback = fallbackPortfolioPricesEuro
+  const cleanFallback = fallbackPortfolioValues
     .filter((v) => Number.isFinite(v) && v > 0)
     .sort((a, b) => a - b);
 
@@ -181,7 +254,7 @@ export function computeDynamicPriceScale(
         : "default";
 
   if (active.length === 0) {
-    return DEFAULT_PRICE_SCALE;
+    return buildDefaultScale(metric);
   }
 
   let rawMin: number;
@@ -198,33 +271,75 @@ export function computeDynamicPriceScale(
     rawMax = active[active.length - 1];
   }
 
-  // Enkele woning of vrijwel identieke prijzen -> symmetrische band (±15%, min € 25k)
-  if (rawMax - rawMin < 10_000) {
+  if (metric === "koopsom") {
+    // Enkele woning of vrijwel identieke prijzen -> symmetrische band (±15%, min € 25k)
+    if (rawMax - rawMin < 10_000) {
+      const center = (rawMin + rawMax) / 2;
+      const delta = Math.max(25_000, Math.round((center * 0.15) / 5_000) * 5_000);
+      rawMin = Math.max(25_000, center - delta);
+      rawMax = center + delta;
+    }
+
+    const rawSpan = rawMax - rawMin;
+    const step =
+      rawSpan <= 150_000
+        ? 5_000
+        : rawSpan <= 600_000
+          ? 10_000
+          : 25_000;
+
+    const minEuro = Math.max(step, Math.floor(rawMin / step) * step);
+    const maxEuro = Math.max(minEuro + step * 4, Math.ceil(rawMax / step) * step);
+    const midEuro = Math.round((minEuro + maxEuro) / 2);
+
+    return {
+      metric,
+      stops: buildFiveStops(minEuro, maxEuro),
+      minEuro,
+      maxEuro,
+      minLabel: formatCompactMetricValue(minEuro, metric),
+      midLabel: formatCompactMetricValue(midEuro, metric),
+      maxLabel: formatCompactMetricValue(maxEuro, metric),
+      sampleCount: active.length,
+      scope,
+    };
+  }
+
+  // Per-m² schaal (binnenruimte of perceel)
+  if (rawMax - rawMin < 10) {
     const center = (rawMin + rawMax) / 2;
-    const delta = Math.max(25_000, Math.round((center * 0.15) / 5_000) * 5_000);
-    rawMin = Math.max(25_000, center - delta);
+    const delta = Math.max(
+      center < 100 ? 10 : 50,
+      Math.round(center * 0.15)
+    );
+    rawMin = Math.max(5, center - delta);
     rawMax = center + delta;
   }
 
   const rawSpan = rawMax - rawMin;
   const step =
-    rawSpan <= 150_000
-      ? 5_000
-      : rawSpan <= 600_000
-        ? 10_000
-        : 25_000;
+    rawSpan <= 60
+      ? 5
+      : rawSpan <= 250
+        ? 10
+        : rawSpan <= 1_000
+          ? 25
+          : rawSpan <= 3_000
+            ? 100
+            : 250;
 
-  const minEuro = Math.max(step, Math.floor(rawMin / step) * step);
-  const maxEuro = Math.max(minEuro + step * 4, Math.ceil(rawMax / step) * step);
-  const midEuro = Math.round((minEuro + maxEuro) / 2);
+  const minVal = Math.max(step, Math.floor(rawMin / step) * step);
+  const maxVal = Math.max(minVal + step * 4, Math.ceil(rawMax / step) * step);
+  const midVal = Math.round((minVal + maxVal) / 2);
 
   return {
-    stops: buildFiveStops(minEuro, maxEuro),
-    minEuro,
-    maxEuro,
-    minLabel: formatCompactEuro(minEuro),
-    midLabel: formatCompactEuro(midEuro),
-    maxLabel: formatCompactEuro(maxEuro),
+    metric,
+    stops: buildFiveStops(minVal, maxVal),
+    minEuro: minVal,
+    maxEuro: maxVal,
+    minLabel: formatCompactMetricValue(minVal, metric),
+    midLabel: formatCompactMetricValue(midVal, metric),
+    maxLabel: formatCompactMetricValue(maxVal, metric),
     sampleCount: active.length,
     scope,
   };
@@ -237,6 +352,10 @@ export interface OverviewParcelPoint {
   /** Ontgrendelde koopsom in eurocenten, of null */
   unlockedKoopsomCents?: number | null;
   unlockedTransactiedatum?: string | null;
+  /** Kadastrale perceeloppervlakte in m² (BRK) */
+  perceelOppervlakteM2?: number | null;
+  /** Binnenruimte / woonoppervlakte in m² (BAG verblijfsobject) */
+  woonOppervlakteM2?: number | null;
   hasUnreadMutation?: boolean;
   isFollowed?: boolean;
   isSelected?: boolean;
@@ -245,7 +364,7 @@ export interface OverviewParcelPoint {
 export interface ParcelLayerVisualState {
   selectedIds: string[];
   followedIds: string[];
-  /** Map van kadastraleAanduiding -> ontgrendelde koopsom in EURO's (niet centen) */
+  /** Map van kadastraleAanduiding -> actieve kleurschaal-waarde (EUR of EUR/m²) */
   unlockedPriceMap?: Record<string, number>;
   /** Kadastrale aanduidingen met `has_unread_mutation = true` */
   mutationIds?: string[];
@@ -303,8 +422,10 @@ export function buildOverviewPointColorExpression(
     "case",
     ["==", ["get", "hasMutation"], 1],
     "#f59e0b",
-    ["==", ["get", "isUnlocked"], 1],
+    ["==", ["get", "hasMetricValue"], 1],
     buildPriceInterpolateExpression(["get", "priceEuro"], stops),
+    ["==", ["get", "isUnlocked"], 1],
+    "#94a3b8",
     "#2563eb",
   ] as ExpressionSpecification;
 }
@@ -776,14 +897,25 @@ export function buildClusterCircleColorExpression(
  * (zonder polygonen) voor 60fps GPU-clustering en overzichtspunten bij zoom < 17.
  */
 export function buildOverviewGeoJson(
-  points: OverviewParcelPoint[]
+  points: OverviewParcelPoint[],
+  metric: PriceColorMetric = "koopsom"
 ): GeoJSON.FeatureCollection<GeoJSON.Point> {
   return {
     type: "FeatureCollection",
     features: points.map((p) => {
       const hasPrice =
         p.unlockedKoopsomCents != null && p.unlockedKoopsomCents > 0;
-      const priceEuro = hasPrice ? p.unlockedKoopsomCents! / 100 : 0;
+      const koopsomEuro = hasPrice ? p.unlockedKoopsomCents! / 100 : 0;
+      const metricVal = computeMetricValueEuro(
+        {
+          koopsomCents: p.unlockedKoopsomCents,
+          perceelOppervlakteM2: p.perceelOppervlakteM2,
+          woonOppervlakteM2: p.woonOppervlakteM2,
+        },
+        metric
+      );
+      const hasMetricValue = metricVal != null && metricVal > 0;
+
       return {
         type: "Feature",
         geometry: {
@@ -795,11 +927,18 @@ export function buildOverviewGeoJson(
           bagAdres: p.bagAdres ?? "",
           hasMutation: p.hasUnreadMutation ? 1 : 0,
           isUnlocked: hasPrice ? 1 : 0,
+          hasMetricValue: hasMetricValue ? 1 : 0,
           isFollowed: p.isFollowed ? 1 : 0,
           isSelected: p.isSelected ? 1 : 0,
-          priceEuro,
-          priceLabel: hasPrice ? formatCompactEuro(priceEuro) : "",
+          priceEuro: hasMetricValue ? metricVal : 0,
+          priceLabel: hasMetricValue
+            ? formatCompactMetricValue(metricVal, metric)
+            : hasPrice
+              ? formatCompactEuro(koopsomEuro)
+              : "",
           koopsomCents: p.unlockedKoopsomCents ?? 0,
+          perceelOppervlakteM2: p.perceelOppervlakteM2 ?? 0,
+          woonOppervlakteM2: p.woonOppervlakteM2 ?? 0,
           transactiedatum: p.unlockedTransactiedatum ?? "",
         },
       };
@@ -816,20 +955,21 @@ export function ensureOverviewLayers(
   map: MapLibreMap,
   basemapMode: BasemapMode,
   points: OverviewParcelPoint[],
-  priceStops?: PriceColorStop[]
+  priceStops?: PriceColorStop[],
+  metric: PriceColorMetric = "koopsom"
 ) {
   const isAerial = basemapMode === "luchtfoto";
 
   if (!map.getSource(OVERVIEW_SOURCE_ID)) {
     map.addSource(OVERVIEW_SOURCE_ID, {
       type: "geojson",
-      data: buildOverviewGeoJson(points),
+      data: buildOverviewGeoJson(points, metric),
       cluster: true,
       clusterMaxZoom: 14,
       clusterRadius: 46,
       clusterProperties: {
         has_mutation: ["max", ["get", "hasMutation"]],
-        unlocked_count: ["+", ["get", "isUnlocked"]],
+        unlocked_count: ["+", ["get", "hasMetricValue"]],
         max_price_euro: ["max", ["get", "priceEuro"]],
       },
     });
@@ -1018,11 +1158,12 @@ export function ensureOverviewLayers(
  */
 export function syncOverviewPoints(
   map: MapLibreMap,
-  points: OverviewParcelPoint[]
+  points: OverviewParcelPoint[],
+  metric: PriceColorMetric = "koopsom"
 ) {
   const source = map.getSource(OVERVIEW_SOURCE_ID) as GeoJSONSource | undefined;
   if (source && typeof source.setData === "function") {
-    source.setData(buildOverviewGeoJson(points));
+    source.setData(buildOverviewGeoJson(points, metric));
   }
 }
 

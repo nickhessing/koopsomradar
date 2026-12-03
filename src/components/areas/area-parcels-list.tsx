@@ -13,7 +13,14 @@ import {
 } from "@/lib/areas/parcel-sorting";
 import { useAreaParcelsQuery } from "@/hooks/use-areas";
 import { SearchInput, StatusDot } from "@/components/ui";
-import { cn, formatDutchDate, formatEuroFromCents } from "@/lib/utils";
+import {
+  cn,
+  computeEuroPerM2,
+  formatAreaM2,
+  formatDutchDate,
+  formatEuroFromCents,
+  formatEuroPerM2,
+} from "@/lib/utils";
 
 export interface AreaParcelsListProps {
   area: {
@@ -26,7 +33,12 @@ export interface AreaParcelsListProps {
   portfolioParcels: PortfolioParcelItem[];
   ephemeralUnlocks?: Record<
     string,
-    { koopsomCents: number; transactiedatum: string | null }
+    {
+      koopsomCents: number;
+      transactiedatum: string | null;
+      perceelOppervlakteM2?: number | null;
+      woonOppervlakteM2?: number | null;
+    }
   >;
   unlockingCode?: string | null;
   isBulkUnlockPending?: boolean;
@@ -227,6 +239,18 @@ export function AreaParcelsList({
                               <span className="font-mono text-slate-500">
                                 {parcel.kadastraleAanduiding}
                               </span>
+                              {parcel.perceelOppervlakteM2 ? (
+                                <span className="font-mono tabular-nums">
+                                  · Perceel{" "}
+                                  {formatAreaM2(parcel.perceelOppervlakteM2)}
+                                </span>
+                              ) : null}
+                              {parcel.woonOppervlakteM2 ? (
+                                <span className="font-mono tabular-nums">
+                                  · Binnen{" "}
+                                  {formatAreaM2(parcel.woonOppervlakteM2)}
+                                </span>
+                              ) : null}
                               {parcel.tier === "bought_mutation" &&
                                 parcel.unlockedKoopsomCents != null && (
                                   <span className="font-mono text-emerald-700 tabular-nums">
@@ -259,6 +283,31 @@ export function AreaParcelsList({
                                     parcel.unlockedKoopsomCents
                                   )}
                                 </div>
+                                {(() => {
+                                  const woonPerM2 = computeEuroPerM2(
+                                    parcel.unlockedKoopsomCents,
+                                    parcel.woonOppervlakteM2
+                                  );
+                                  const perceelPerM2 = computeEuroPerM2(
+                                    parcel.unlockedKoopsomCents,
+                                    parcel.perceelOppervlakteM2
+                                  );
+                                  if (woonPerM2 != null) {
+                                    return (
+                                      <div className="font-mono text-[10px] text-slate-500 tabular-nums">
+                                        {formatEuroPerM2(woonPerM2)} bin.
+                                      </div>
+                                    );
+                                  }
+                                  if (perceelPerM2 != null) {
+                                    return (
+                                      <div className="font-mono text-[10px] text-slate-500 tabular-nums">
+                                        {formatEuroPerM2(perceelPerM2)} perc.
+                                      </div>
+                                    );
+                                  }
+                                  return null;
+                                })()}
                                 {parcel.unlockedTransactiedatum && (
                                   <div className="text-[10px] text-slate-400 tabular-nums">
                                     {formatDutchDate(
@@ -293,7 +342,42 @@ export function AreaParcelsList({
 
                         {/* Uitgeklapte perceeldetails na klikken op perceelnaam */}
                         {isActive && (
-                          <div className="mt-2 ml-4 rounded-xl border border-slate-200/70 bg-white px-3 py-2 text-[11px] text-slate-600">
+                          <div className="mt-2 ml-4 space-y-1.5 rounded-xl border border-slate-200/70 bg-white px-3 py-2 text-[11px] text-slate-600">
+                            {(parcel.perceelOppervlakteM2 ||
+                              parcel.woonOppervlakteM2) && (
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[10.5px] text-slate-500 tabular-nums">
+                                {parcel.perceelOppervlakteM2 ? (
+                                  <span>
+                                    Perceel:{" "}
+                                    <strong className="text-slate-800">
+                                      {formatAreaM2(parcel.perceelOppervlakteM2)}
+                                    </strong>
+                                    {parcel.unlockedKoopsomCents != null &&
+                                      ` (${formatEuroPerM2(
+                                        computeEuroPerM2(
+                                          parcel.unlockedKoopsomCents,
+                                          parcel.perceelOppervlakteM2
+                                        )
+                                      )})`}
+                                  </span>
+                                ) : null}
+                                {parcel.woonOppervlakteM2 ? (
+                                  <span>
+                                    Binnen:{" "}
+                                    <strong className="text-slate-800">
+                                      {formatAreaM2(parcel.woonOppervlakteM2)}
+                                    </strong>
+                                    {parcel.unlockedKoopsomCents != null &&
+                                      ` (${formatEuroPerM2(
+                                        computeEuroPerM2(
+                                          parcel.unlockedKoopsomCents,
+                                          parcel.woonOppervlakteM2
+                                        )
+                                      )})`}
+                                  </span>
+                                ) : null}
+                              </div>
+                            )}
                             {parcel.tier === "bought_mutation" && (
                               <p className="leading-relaxed">
                                 Eerder gekocht voor{" "}

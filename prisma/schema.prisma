@@ -103,6 +103,8 @@ model Parcel {
   bagAdres                   String?                              @map("bag_adres")
   postcode                   String?
   huisnummer                 String?
+  perceelOppervlakteM2       Int?                                 @map("perceel_oppervlakte_m2")
+  woonOppervlakteM2          Int?                                 @map("woon_oppervlakte_m2")
   centroid                   Unsupported("geometry(Point, 3857)")
   latestKoopsom              BigInt?                              @map("latest_koopsom")
   latestTransactiedatum      DateTime?                            @map("latest_transactiedatum") @db.Date

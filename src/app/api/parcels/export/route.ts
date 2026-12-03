@@ -41,26 +41,45 @@ export async function GET() {
       "BAG adres",
       "Postcode",
       "Huisnummer",
+      "Perceel (m²)",
+      "Binnenruimte (m²)",
       "Koopsom (EUR)",
+      "Prijs per m² perceel (EUR)",
+      "Prijs per m² binnenruimte (EUR)",
       "Transactiedatum",
       "Rechtensituatie datum",
       "Nieuwe mutatie",
       "Gevolgd sinds",
     ];
 
-    const rows = parcels.map((p) => [
-      p.kadastraleAanduiding,
-      p.bagAdres ?? "",
-      p.postcode ?? "",
-      p.huisnummer ?? "",
-      p.unlockedKoopsomCents != null
-        ? (p.unlockedKoopsomCents / 100).toFixed(2).replace(".", ",")
-        : "",
-      p.unlockedTransactiedatum ?? "",
-      p.unlockedRechtensituatieDatum ?? "",
-      p.hasUnreadMutation ? "Ja (nieuwe kadastrale mutatie)" : "Nee",
-      p.followedAt ? p.followedAt.slice(0, 10) : "",
-    ]);
+    const rows = parcels.map((p) => {
+      const euros =
+        p.unlockedKoopsomCents != null ? p.unlockedKoopsomCents / 100 : null;
+      const euroPerPerceelM2 =
+        euros != null && p.perceelOppervlakteM2 && p.perceelOppervlakteM2 > 0
+          ? Math.round(euros / p.perceelOppervlakteM2)
+          : "";
+      const euroPerWoonM2 =
+        euros != null && p.woonOppervlakteM2 && p.woonOppervlakteM2 > 0
+          ? Math.round(euros / p.woonOppervlakteM2)
+          : "";
+
+      return [
+        p.kadastraleAanduiding,
+        p.bagAdres ?? "",
+        p.postcode ?? "",
+        p.huisnummer ?? "",
+        p.perceelOppervlakteM2 ?? "",
+        p.woonOppervlakteM2 ?? "",
+        euros != null ? euros.toFixed(2).replace(".", ",") : "",
+        euroPerPerceelM2,
+        euroPerWoonM2,
+        p.unlockedTransactiedatum ?? "",
+        p.unlockedRechtensituatieDatum ?? "",
+        p.hasUnreadMutation ? "Ja (nieuwe kadastrale mutatie)" : "Nee",
+        p.followedAt ? p.followedAt.slice(0, 10) : "",
+      ];
+    });
 
     const csvBody = [header, ...rows]
       .map((line) => line.map(escapeCsvCell).join(";"))

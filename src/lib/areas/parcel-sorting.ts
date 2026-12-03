@@ -6,6 +6,9 @@ export interface AreaParcelDiscoveryItem {
   bagAdres: string;
   postcode?: string;
   huisnummer?: string;
+  adresseerbaarobjectId?: string;
+  perceelOppervlakteM2?: number | null;
+  woonOppervlakteM2?: number | null;
   centroidLngLat: [number, number];
 }
 
@@ -20,6 +23,8 @@ export interface PrioritizedAreaParcel {
   bagAdres: string;
   postcode: string | null;
   huisnummer: string | null;
+  perceelOppervlakteM2: number | null;
+  woonOppervlakteM2: number | null;
   centroidLngLat: [number, number];
   tier: AreaParcelTier;
   isFollowed: boolean;
@@ -154,7 +159,12 @@ export function buildPrioritizedAreaParcels(params: {
   discoveredParcels: AreaParcelDiscoveryItem[];
   ephemeralUnlocks?: Record<
     string,
-    { koopsomCents: number; transactiedatum: string | null }
+    {
+      koopsomCents: number;
+      transactiedatum: string | null;
+      perceelOppervlakteM2?: number | null;
+      woonOppervlakteM2?: number | null;
+    }
   >;
   searchFilter?: string;
 }): {
@@ -173,6 +183,11 @@ export function buildPrioritizedAreaParcels(params: {
   const portfolioByCode = new Map<string, PortfolioParcelItem>();
   for (const p of portfolioParcels) {
     portfolioByCode.set(p.kadastraleAanduiding, p);
+  }
+
+  const discoveredByCode = new Map<string, AreaParcelDiscoveryItem>();
+  for (const d of discoveredParcels) {
+    discoveredByCode.set(d.kadastraleAanduiding, d);
   }
 
   const merged = new Map<string, PrioritizedAreaParcel>();
@@ -197,6 +212,7 @@ export function buildPrioritizedAreaParcels(params: {
   for (const p of portfolioParcels) {
     if (!isParcelInsideArea(p, area)) continue;
     const ephem = ephemeralUnlocks[p.kadastraleAanduiding];
+    const disc = discoveredByCode.get(p.kadastraleAanduiding);
     const unlockedKoopsomCents =
       ephem?.koopsomCents ?? p.unlockedKoopsomCents ?? null;
     const unlockedTransactiedatum =
@@ -208,6 +224,16 @@ export function buildPrioritizedAreaParcels(params: {
       bagAdres: p.bagAdres ?? p.kadastraleAanduiding,
       postcode: p.postcode,
       huisnummer: p.huisnummer,
+      perceelOppervlakteM2:
+        p.perceelOppervlakteM2 ??
+        ephem?.perceelOppervlakteM2 ??
+        disc?.perceelOppervlakteM2 ??
+        null,
+      woonOppervlakteM2:
+        p.woonOppervlakteM2 ??
+        ephem?.woonOppervlakteM2 ??
+        disc?.woonOppervlakteM2 ??
+        null,
       centroidLngLat: p.centroidLngLat,
       tier: classify({ unlockedKoopsomCents, hasUnreadMutation }),
       isFollowed: p.isFollowed,
@@ -239,6 +265,16 @@ export function buildPrioritizedAreaParcels(params: {
       bagAdres: existingPortfolio?.bagAdres ?? d.bagAdres,
       postcode: existingPortfolio?.postcode ?? d.postcode ?? null,
       huisnummer: existingPortfolio?.huisnummer ?? d.huisnummer ?? null,
+      perceelOppervlakteM2:
+        existingPortfolio?.perceelOppervlakteM2 ??
+        ephem?.perceelOppervlakteM2 ??
+        d.perceelOppervlakteM2 ??
+        null,
+      woonOppervlakteM2:
+        existingPortfolio?.woonOppervlakteM2 ??
+        ephem?.woonOppervlakteM2 ??
+        d.woonOppervlakteM2 ??
+        null,
       centroidLngLat: d.centroidLngLat,
       tier: classify({ unlockedKoopsomCents, hasUnreadMutation }),
       isFollowed: existingPortfolio?.isFollowed ?? false,
