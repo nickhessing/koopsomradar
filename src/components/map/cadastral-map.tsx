@@ -1,7 +1,11 @@
 "use client";
 
 import * as React from "react";
-import { Map as MapLibreMap, setWorkerUrl } from "maplibre-gl";
+import {
+  type GeoJSONSource,
+  Map as MapLibreMap,
+  setWorkerUrl,
+} from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
   AlertCircle,
@@ -17,13 +21,18 @@ import {
   BRK_SOURCE_ID,
   DEFAULT_MAP_VIEW,
   MIN_PARCEL_INTERACTION_ZOOM,
+  OVERVIEW_LAYER_IDS,
+  OVERVIEW_SOURCE_ID,
   PRICE_COLOR_STOPS,
   ensureBrkCadastralLayers,
+  ensureOverviewLayers,
   loadBasemapStyle,
   parseBrkParcelFeature,
+  syncOverviewPoints,
   syncParcelSelectionLayers,
   type BasemapMode,
   type InteractionMode,
+  type OverviewParcelPoint,
   type ParcelLayerVisualState,
 } from "@/lib/pdok/map-config";
 import type { SelectedParcel } from "@/lib/pdok/types";
@@ -52,6 +61,8 @@ interface CadastralMapProps {
   mutationParcels?: Record<string, PortfolioParcelItem>;
   /** Opzoekkaart van portefeuille-percelen (voor koopsom-weergave bij hover) */
   portfolioLookup?: Record<string, PortfolioParcelItem>;
+  /** Perceel-centroids voor GPU clustering & overzichtsweergave bij zoom < 17 */
+  overviewPoints?: OverviewParcelPoint[];
   /** Toon kaartlegenda (blauw / groenschaal / mutatie-pulse) */
   showLegend?: boolean;
   onToggleParcel?: (parcel: SelectedParcel, durationMs: number) => void;
@@ -74,10 +85,18 @@ interface HoveredInfo {
   unlockedKoopsomCents?: number | null;
   unlockedTransactiedatum?: string | null;
   mutationParcel?: PortfolioParcelItem;
+  isOverviewPoint?: boolean;
+}
+
+interface HoveredClusterInfo {
+  pointCount: number;
+  unlockedCount: number;
+  hasMutation: boolean;
 }
 
 const EMPTY_PRICE_MAP: Record<string, number> = {};
 const EMPTY_PARCEL_RECORD: Record<string, PortfolioParcelItem> = {};
+const EMPTY_OVERVIEW_POINTS: OverviewParcelPoint[] = [];
 
 function extractViewportBBox3857(map: MapLibreMap): ViewportBBox3857 {
   const bounds = map.getBounds();
@@ -101,6 +120,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       unlockedPriceMap = EMPTY_PRICE_MAP,
       mutationParcels = EMPTY_PARCEL_RECORD,
       portfolioLookup = EMPTY_PARCEL_RECORD,
+      overviewPoints = EMPTY_OVERVIEW_POINTS,
       showLegend = false,
       onToggleParcel,
       onSelectParcelsBatch,
@@ -131,6 +151,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
 
     // Refs voor stabiele MapLibre callbacks zonder re-init
     const visualStateRef = React.useRef<ParcelLayerVisualState>(visualState);
+    const overviewPointsRef = React.useRef<OverviewParcelPoint[]>(overviewPoints);
     const interactionModeRef = React.useRef<InteractionMode>(interactionMode);
     const basemapModeRef = React.useRef<BasemapMode>(basemapMode);
     const mutationParcelsRef = React.useRef(mutationParcels);
@@ -141,6 +162,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     const onViewportChangeRef = React.useRef(onViewportChange);
 
     visualStateRef.current = visualState;
+    overviewPointsRef.current = overviewPoints;
     interactionModeRef.current = interactionMode;
     basemapModeRef.current = basemapMode;
     mutationParcelsRef.current = mutationParcels;
@@ -154,6 +176,8 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     const [isStyleLoading, setIsStyleLoading] = React.useState<boolean>(true);
     const [mapError, setMapError] = React.useState<string | null>(null);
     const [hoveredInfo, setHoveredInfo] = React.useState<HoveredInfo | null>(null);
+    const [hoveredCluster, setHoveredCluster] =
+      React.useState<HoveredClusterInfo | null>(null);
     const [marquee, setMarquee] = React.useState<MarqueeRect | null>(null);
 
     const boxStartRef = React.useRef<{ x: number; y: number } | null>(null);
@@ -243,6 +267,11 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               basemapModeRef.current,
               visualStateRef.current
             );
+            ensureOverviewLayers(
+              map,
+              basemapModeRef.current,
+              overviewPointsRef.current
+            );
             setIsStyleLoading(false);
             emitViewportDebounced(map, true);
           });
@@ -255,7 +284,116 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
             emitViewportDebounced(map, false);
           });
 
-          // 60fps GPU Hover via feature-state + mutatie/koopsom readout
+          // Multi-zoom Overzicht: Cluster hover & click (zoomt vloeiend in op de data)
+          map.on("mousemove", OVERVIEW_LAYER_IDS.CLUSTER_CIRCLE, (e) => {
+            if (boxStartRef.current) return;
+            const feature = e.features?.[0];
+            if (!feature) return;
+            map.getCanvas().style.cursor = "pointer";
+            const props = feature.properties as Record<string, unknown>;
+            setHoveredInfo(null);
+            setHoveredCluster({
+              pointCount: Number(props.point_count ?? 0),
+              unlockedCount: Number(props.unlocked_count ?? 0),
+              hasMutation: Number(props.has_mutation ?? 0) > 0,
+            });
+          });
+
+          map.on("mouseleave", OVERVIEW_LAYER_IDS.CLUSTER_CIRCLE, () => {
+            map.getCanvas().style.cursor =
+              interactionModeRef.current === "box" ? "crosshair" : "";
+            setHoveredCluster(null);
+          });
+
+          map.on("click", OVERVIEW_LAYER_IDS.CLUSTER_CIRCLE, (e) => {
+            const feature = e.features?.[0];
+            if (!feature) return;
+            const clusterId = Number(feature.properties?.cluster_id);
+            const coords =
+              feature.geometry.type === "Point"
+                ? (feature.geometry.coordinates as [number, number])
+                : ([e.lngLat.lng, e.lngLat.lat] as [number, number]);
+
+            const source = map.getSource(OVERVIEW_SOURCE_ID) as
+              | GeoJSONSource
+              | undefined;
+            if (!source || Number.isNaN(clusterId)) {
+              map.flyTo({ center: coords, zoom: 17.4, speed: 1.4, essential: true });
+              return;
+            }
+
+            void source
+              .getClusterExpansionZoom(clusterId)
+              .then((expansionZoom) => {
+                // Zodra een cluster dicht bij wijkniveau zit, zoom direct door naar kadastraal niveau (z17.4)
+                const nextZoom =
+                  expansionZoom >= 14.5 ? 17.4 : Math.max(expansionZoom + 0.8, map.getZoom() + 2);
+                map.easeTo({
+                  center: coords,
+                  zoom: nextZoom,
+                  duration: 600,
+                  essential: true,
+                });
+              })
+              .catch(() => {
+                map.easeTo({ center: coords, zoom: 17.4, duration: 600, essential: true });
+              });
+          });
+
+          // Multi-zoom Overzicht: Losse perceelpunten hover & click (bij zoom < 17)
+          map.on("mousemove", OVERVIEW_LAYER_IDS.POINT_CIRCLE, (e) => {
+            if (boxStartRef.current) return;
+            const feature = e.features?.[0];
+            if (!feature) return;
+            map.getCanvas().style.cursor = "pointer";
+            setHoveredCluster(null);
+
+            const props = feature.properties as Record<string, unknown>;
+            const code = String(props.kadastraleAanduiding ?? "");
+            if (!code) return;
+
+            const mutationParcel = mutationParcelsRef.current[code];
+            const portfolioEntry = portfolioLookupRef.current[code];
+            const koopsomCents = Number(props.koopsomCents ?? 0);
+
+            setHoveredInfo({
+              kadastraleAanduiding: code,
+              gemeente: String(props.bagAdres ?? "") || undefined,
+              unlockedKoopsomCents:
+                portfolioEntry?.unlockedKoopsomCents ??
+                (koopsomCents > 0 ? koopsomCents : null),
+              unlockedTransactiedatum:
+                portfolioEntry?.unlockedTransactiedatum ??
+                (String(props.transactiedatum ?? "") || null),
+              mutationParcel,
+              isOverviewPoint: true,
+            });
+          });
+
+          map.on("mouseleave", OVERVIEW_LAYER_IDS.POINT_CIRCLE, () => {
+            map.getCanvas().style.cursor =
+              interactionModeRef.current === "box" ? "crosshair" : "";
+            setHoveredInfo(null);
+          });
+
+          map.on("click", OVERVIEW_LAYER_IDS.POINT_CIRCLE, (e) => {
+            const feature = e.features?.[0];
+            if (!feature) return;
+            const coords =
+              feature.geometry.type === "Point"
+                ? (feature.geometry.coordinates as [number, number])
+                : ([e.lngLat.lng, e.lngLat.lat] as [number, number]);
+
+            map.flyTo({
+              center: coords,
+              zoom: 17.8,
+              speed: 1.5,
+              curve: 1.25,
+              essential: true,
+            });
+          });
+
+          // 60fps GPU Hover via feature-state + mutatie/koopsom readout (bij zoom >= 17)
           map.on("mousemove", BRK_LAYER_IDS.PERCEEL_FILL, (e) => {
             if (boxStartRef.current) return;
             const feature = e.features?.[0];
@@ -263,6 +401,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
 
             map.getCanvas().style.cursor =
               interactionModeRef.current === "box" ? "crosshair" : "pointer";
+            setHoveredCluster(null);
 
             const nextId = feature.id ?? null;
             if (
@@ -426,7 +565,14 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       syncParcelSelectionLayers(map, basemapMode, visualState);
     }, [basemapMode, visualState]);
 
-    // 60fps GPU Pulse-animatie voor percelen met `has_unread_mutation = true`
+    // Synchroniseer multi-zoom overzichtspunten & clusters (zoom < 17)
+    React.useEffect(() => {
+      const map = mapRef.current;
+      if (!map || !map.isStyleLoaded()) return;
+      syncOverviewPoints(map, overviewPoints);
+    }, [overviewPoints]);
+
+    // 60fps GPU Pulse-animatie voor percelen met `has_unread_mutation = true` (zowel z >= 17 als z < 17!)
     React.useEffect(() => {
       if (mutationIds.length === 0) return;
 
@@ -457,6 +603,23 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               "line-opacity",
               0.55 + wave * 0.45
             );
+          }
+          // Pulse ook cluster- & punthalo's op overzichts-zoomniveau (z < 17)
+          if (map.getLayer(OVERVIEW_LAYER_IDS.CLUSTER_HALO)) {
+            map.setPaintProperty(OVERVIEW_LAYER_IDS.CLUSTER_HALO, "circle-opacity", [
+              "case",
+              [">", ["get", "has_mutation"], 0],
+              0.18 + wave * 0.42,
+              0.18,
+            ]);
+          }
+          if (map.getLayer(OVERVIEW_LAYER_IDS.POINT_HALO)) {
+            map.setPaintProperty(OVERVIEW_LAYER_IDS.POINT_HALO, "circle-opacity", [
+              "case",
+              ["==", ["get", "hasMutation"], 1],
+              0.2 + wave * 0.48,
+              0.16,
+            ]);
           }
         }
         frameId = window.requestAnimationFrame(animate);
@@ -633,26 +796,9 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
           </div>
         )}
 
-        {/* Zoom-begeleiding wanneer gebruiker uitgezoomd is onder perceelniveau */}
-        {!isStyleLoading && !mapError && isBelowParcelZoom && (
-          <div className="pointer-events-auto absolute bottom-12 left-1/2 z-20 -translate-x-1/2">
-            <button
-              type="button"
-              onClick={() => mapRef.current?.easeTo({ zoom: 17.4, duration: 550 })}
-              className="flex items-center gap-2 rounded-full border border-slate-200/90 bg-white/95 px-4 py-2 text-xs font-medium text-slate-800 shadow-[0_8px_24px_rgba(15,23,42,0.12)] backdrop-blur-md transition-all hover:border-blue-300 hover:text-blue-700 cursor-pointer"
-            >
-              <ZoomIn className="h-3.5 w-3.5 text-blue-600" />
-              Zoom in om kadastrale percelen te zien
-              <span className="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-blue-700">
-                z{zoom.toFixed(1)} → z17
-              </span>
-            </button>
-          </div>
-        )}
-
         {/* Hover Banner voor knipperend mutatie-perceel (AVG & Kadaster-compliant tekst) */}
         {hoveredInfo?.mutationParcel && (
-          <div className="pointer-events-none absolute bottom-14 left-1/2 z-30 w-[min(92%,480px)] -translate-x-1/2">
+          <div className="pointer-events-none absolute top-16 left-1/2 z-30 w-[min(92%,480px)] -translate-x-1/2">
             <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50/98 px-3.5 py-2.5 text-xs text-amber-950 shadow-[0_12px_32px_rgba(180,83,9,0.2)] backdrop-blur-md">
               <BellRing className="mt-0.5 h-4 w-4 shrink-0 animate-pulse text-amber-600" />
               <div className="leading-snug">
@@ -666,23 +812,46 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
                     hoveredInfo.mutationParcel.actualiteitRechtensituatie
                   )}
                 </strong>
-                . Klik om de koopsom op te halen (1 credit).
+                .{" "}
+                {hoveredInfo.isOverviewPoint
+                  ? "Klik om in te zoomen naar het perceel."
+                  : "Klik om de koopsom op te halen (1 credit)."}
               </div>
             </div>
           </div>
         )}
 
-        {/* Linksonder: Prijsintensiteit Legenda (optioneel) + 60fps Hover Readout */}
-        <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2">
+        {/* Linksonder: Zoom-pill (bij z < 17) + Prijsintensiteit Legenda + 60fps Hover Readout */}
+        <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex max-w-[calc(100%-10rem)] flex-col items-start gap-2">
+          {!isStyleLoading && !mapError && isBelowParcelZoom && (
+            <button
+              type="button"
+              onClick={() => mapRef.current?.easeTo({ zoom: 17.4, duration: 550 })}
+              className="pointer-events-auto flex items-center gap-2 rounded-xl border border-slate-200/90 bg-white/95 px-3 py-1.5 text-xs font-medium text-slate-800 shadow-md backdrop-blur-md transition-all hover:border-blue-300 hover:text-blue-700 cursor-pointer"
+            >
+              <ZoomIn className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+              <span>
+                {overviewPoints.length > 0
+                  ? `Overzicht (${overviewPoints.length} ${
+                      overviewPoints.length === 1 ? "perceel" : "percelen"
+                    }) · Zoom naar perceelgrenzen`
+                  : "Zoom in om kadastrale percelen te selecteren"}
+              </span>
+              <span className="shrink-0 rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-blue-700">
+                z{zoom.toFixed(1)} → z17
+              </span>
+            </button>
+          )}
+
           {showLegend && (
             <div className="pointer-events-auto rounded-xl border border-slate-200/90 bg-white/95 px-3 py-2 text-[11px] shadow-md backdrop-blur-md">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
                 <div className="flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-xs border border-blue-700 bg-blue-600/35" />
+                  <span className="h-2.5 w-2.5 rounded-full border border-blue-700 bg-blue-600/75" />
                   <span className="text-slate-700">Gevolgd</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-xs border border-amber-600 bg-amber-500/60" />
+                  <span className="h-2.5 w-2.5 rounded-full border border-amber-600 bg-amber-500" />
                   <span className="text-slate-700">Nieuwe mutatie</span>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -705,7 +874,34 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
             </div>
           )}
 
-          {hoveredInfo ? (
+          {hoveredCluster ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200/90 bg-white/95 px-3 py-1.5 text-xs shadow-md backdrop-blur-md">
+              <span
+                className={cn(
+                  "h-2.5 w-2.5 rounded-full",
+                  hoveredCluster.hasMutation
+                    ? "animate-pulse bg-amber-500"
+                    : hoveredCluster.unlockedCount > 0
+                      ? "bg-emerald-600"
+                      : "bg-blue-600"
+                )}
+              />
+              <span className="font-semibold text-slate-900">
+                {hoveredCluster.pointCount} percelen in dit gebied
+              </span>
+              {hoveredCluster.unlockedCount > 0 && (
+                <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-800">
+                  {hoveredCluster.unlockedCount} met koopsom
+                </span>
+              )}
+              {hoveredCluster.hasMutation && (
+                <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                  Nieuwe mutatie
+                </span>
+              )}
+              <span className="text-slate-400">· Klik om in te zoomen</span>
+            </div>
+          ) : hoveredInfo ? (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200/90 bg-white/95 px-3 py-1.5 text-xs shadow-md backdrop-blur-md">
               <span
                 className={cn(
@@ -736,6 +932,9 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
                     : ""}
                 </span>
               )}
+              {hoveredInfo.isOverviewPoint && (
+                <span className="text-slate-400">· Klik om in te zoomen</span>
+              )}
             </div>
           ) : (
             <div className="hidden items-center gap-2 rounded-lg border border-slate-200/80 bg-white/90 px-2.5 py-1 text-[11px] text-slate-600 shadow-xs backdrop-blur-md sm:flex">
@@ -744,11 +943,13 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               </span>
               <span className="text-slate-300">|</span>
               <span>
-                {interactionMode === "box"
-                  ? "Sleep een kader over een straat of blok"
-                  : onSelectParcelsBatch
-                    ? "Klik op perceel · Shift + sleep voor blokselectie"
-                    : "Klik op knipperend perceel voor directe koopsom"}
+                {isBelowParcelZoom
+                  ? "Klik op een cluster of marker om in te zoomen"
+                  : interactionMode === "box"
+                    ? "Sleep een kader over een straat of blok"
+                    : onSelectParcelsBatch
+                      ? "Klik op perceel · Shift + sleep voor blokselectie"
+                      : "Klik op knipperend perceel voor directe koopsom"}
               </span>
             </div>
           )}

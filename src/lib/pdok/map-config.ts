@@ -1,5 +1,6 @@
 import type {
   ExpressionSpecification,
+  GeoJSONSource,
   Map as MapLibreMap,
   MapGeoJSONFeature,
   StyleSpecification,
@@ -29,6 +30,7 @@ export const PDOK_ENDPOINTS = {
 
 export const BRK_SOURCE_ID = "pdok-brk";
 export const LUCHTFOTO_SOURCE_ID = "pdok-luchtfoto";
+export const OVERVIEW_SOURCE_ID = "koopsom-overview-points";
 
 export const BRK_LAYER_IDS = {
   PERCEEL_FILL: "brk-perceel-fill",
@@ -39,6 +41,15 @@ export const BRK_LAYER_IDS = {
   PERCEEL_SELECTED_OUTLINE: "brk-perceel-selected-outline",
   PERCEEL_MUTATION_PULSE_OUTLINE: "brk-perceel-mutation-pulse-outline",
   PERCEEL_LABEL: "brk-perceel-label",
+} as const;
+
+export const OVERVIEW_LAYER_IDS = {
+  CLUSTER_HALO: "overview-cluster-halo",
+  CLUSTER_CIRCLE: "overview-cluster-circle",
+  CLUSTER_COUNT: "overview-cluster-count",
+  POINT_HALO: "overview-point-halo",
+  POINT_CIRCLE: "overview-point-circle",
+  POINT_PRICE_LABEL: "overview-point-price-label",
 } as const;
 
 /**
@@ -74,6 +85,18 @@ export const PRICE_COLOR_STOPS = [
   { euro: 850_000, color: "#16a34a", label: "€ 850k" },
   { euro: 1_250_000, color: "#15803d", label: "€ 1,25M+" },
 ] as const;
+
+export interface OverviewParcelPoint {
+  kadastraleAanduiding: string;
+  bagAdres?: string | null;
+  centroidLngLat: [number, number];
+  /** Ontgrendelde koopsom in eurocenten, of null */
+  unlockedKoopsomCents?: number | null;
+  unlockedTransactiedatum?: string | null;
+  hasUnreadMutation?: boolean;
+  isFollowed?: boolean;
+  isSelected?: boolean;
+}
 
 export interface ParcelLayerVisualState {
   selectedIds: string[];
@@ -539,6 +562,307 @@ export function syncParcelSelectionLayers(
   }
   if (map.getLayer(BRK_LAYER_IDS.PERCEEL_MUTATION_PULSE_OUTLINE)) {
     map.setFilter(BRK_LAYER_IDS.PERCEEL_MUTATION_PULSE_OUTLINE, mutationFilter);
+  }
+}
+
+function formatCompactEuro(euros: number): string {
+  if (euros >= 1_000_000) {
+    const m = (euros / 1_000_000).toFixed(2).replace(".", ",").replace(/,00$/, "");
+    return `€ ${m}M`;
+  }
+  if (euros >= 1_000) {
+    return `€ ${Math.round(euros / 1_000)}k`;
+  }
+  return `€ ${Math.round(euros)}`;
+}
+
+/**
+ * Bouwt een lichtgewicht GeoJSON FeatureCollection van alle perceel-centroids
+ * (zonder polygonen) voor 60fps GPU-clustering en overzichtspunten bij zoom < 17.
+ */
+export function buildOverviewGeoJson(
+  points: OverviewParcelPoint[]
+): GeoJSON.FeatureCollection<GeoJSON.Point> {
+  return {
+    type: "FeatureCollection",
+    features: points.map((p) => {
+      const hasPrice =
+        p.unlockedKoopsomCents != null && p.unlockedKoopsomCents > 0;
+      const priceEuro = hasPrice ? p.unlockedKoopsomCents! / 100 : 0;
+      return {
+        type: "Feature",
+        geometry: {
+          type: "Point",
+          coordinates: p.centroidLngLat,
+        },
+        properties: {
+          kadastraleAanduiding: p.kadastraleAanduiding,
+          bagAdres: p.bagAdres ?? "",
+          hasMutation: p.hasUnreadMutation ? 1 : 0,
+          isUnlocked: hasPrice ? 1 : 0,
+          isFollowed: p.isFollowed ? 1 : 0,
+          isSelected: p.isSelected ? 1 : 0,
+          priceEuro,
+          priceLabel: hasPrice ? formatCompactEuro(priceEuro) : "",
+          koopsomCents: p.unlockedKoopsomCents ?? 0,
+          transactiedatum: p.unlockedTransactiedatum ?? "",
+        },
+      };
+    }),
+  };
+}
+
+/**
+ * Voegt de multi-zoom overzichtslagen (GPU clusters voor stad/land + gekleurde
+ * perceelpunten & prijslabels voor wijkniveau, maxzoom: 17) toe zodat data op
+ * elk zoomniveau intuïtief zichtbaar blijft en naadloos overgaat in BRK-polygonen.
+ */
+export function ensureOverviewLayers(
+  map: MapLibreMap,
+  basemapMode: BasemapMode,
+  points: OverviewParcelPoint[]
+) {
+  const isAerial = basemapMode === "luchtfoto";
+
+  if (!map.getSource(OVERVIEW_SOURCE_ID)) {
+    map.addSource(OVERVIEW_SOURCE_ID, {
+      type: "geojson",
+      data: buildOverviewGeoJson(points),
+      cluster: true,
+      clusterMaxZoom: 14,
+      clusterRadius: 46,
+      clusterProperties: {
+        has_mutation: ["max", ["get", "hasMutation"]],
+        unlocked_count: ["+", ["get", "isUnlocked"]],
+        max_price_euro: ["max", ["get", "priceEuro"]],
+      },
+    });
+  }
+
+  // 1. Zachte glow/pulse-ring rond clusters (amber pulse als er een mutatie in het cluster zit)
+  if (!map.getLayer(OVERVIEW_LAYER_IDS.CLUSTER_HALO)) {
+    map.addLayer({
+      id: OVERVIEW_LAYER_IDS.CLUSTER_HALO,
+      type: "circle",
+      source: OVERVIEW_SOURCE_ID,
+      maxzoom: MIN_PARCEL_INTERACTION_ZOOM,
+      filter: ["has", "point_count"],
+      paint: {
+        "circle-radius": [
+          "step",
+          ["get", "point_count"],
+          25,
+          10,
+          31,
+          50,
+          38,
+        ],
+        "circle-color": [
+          "case",
+          [">", ["get", "has_mutation"], 0],
+          "#f59e0b",
+          [">", ["get", "unlocked_count"], 0],
+          "#16a34a",
+          "#2563eb",
+        ],
+        "circle-opacity": [
+          "case",
+          [">", ["get", "has_mutation"], 0],
+          0.32,
+          0.18,
+        ],
+      },
+    });
+  }
+
+  // 2. Hoofdcirkel van het cluster (kleur = mutatie > prijsintensiteit > blauw)
+  if (!map.getLayer(OVERVIEW_LAYER_IDS.CLUSTER_CIRCLE)) {
+    map.addLayer({
+      id: OVERVIEW_LAYER_IDS.CLUSTER_CIRCLE,
+      type: "circle",
+      source: OVERVIEW_SOURCE_ID,
+      maxzoom: MIN_PARCEL_INTERACTION_ZOOM,
+      filter: ["has", "point_count"],
+      paint: {
+        "circle-radius": [
+          "step",
+          ["get", "point_count"],
+          17,
+          10,
+          22,
+          50,
+          27,
+        ],
+        "circle-color": [
+          "case",
+          [">", ["get", "has_mutation"], 0],
+          "#d97706",
+          [">", ["get", "unlocked_count"], 0],
+          [
+            "interpolate",
+            ["linear"],
+            ["get", "max_price_euro"],
+            PRICE_COLOR_STOPS[0].euro,
+            "#22c55e",
+            PRICE_COLOR_STOPS[2].euro,
+            "#16a34a",
+            PRICE_COLOR_STOPS[3].euro,
+            "#15803d",
+          ],
+          "#2563eb",
+        ],
+        "circle-stroke-width": 2.5,
+        "circle-stroke-color": "#ffffff",
+      },
+    });
+  }
+
+  // 3. Aantal percelen in het cluster
+  if (!map.getLayer(OVERVIEW_LAYER_IDS.CLUSTER_COUNT)) {
+    map.addLayer({
+      id: OVERVIEW_LAYER_IDS.CLUSTER_COUNT,
+      type: "symbol",
+      source: OVERVIEW_SOURCE_ID,
+      maxzoom: MIN_PARCEL_INTERACTION_ZOOM,
+      filter: ["has", "point_count"],
+      layout: {
+        "text-field": ["get", "point_count_abbreviated"],
+        "text-font": ["Liberation Sans Bold"],
+        "text-size": 12,
+        "text-allow-overlap": true,
+      },
+      paint: {
+        "text-color": "#ffffff",
+      },
+    });
+  }
+
+  // 4. Halo / pulse-ring rond losse perceelpunten (bij wijkzoom z < 17)
+  if (!map.getLayer(OVERVIEW_LAYER_IDS.POINT_HALO)) {
+    map.addLayer({
+      id: OVERVIEW_LAYER_IDS.POINT_HALO,
+      type: "circle",
+      source: OVERVIEW_SOURCE_ID,
+      maxzoom: MIN_PARCEL_INTERACTION_ZOOM,
+      filter: ["!", ["has", "point_count"]],
+      paint: {
+        "circle-radius": [
+          "interpolate",
+          ["linear"],
+          ["zoom"],
+          10,
+          11,
+          14,
+          15,
+          16.9,
+          20,
+        ],
+        "circle-color": [
+          "case",
+          ["==", ["get", "hasMutation"], 1],
+          "#f59e0b",
+          ["==", ["get", "isUnlocked"], 1],
+          "#16a34a",
+          "#2563eb",
+        ],
+        "circle-opacity": [
+          "case",
+          ["==", ["get", "hasMutation"], 1],
+          0.38,
+          0.16,
+        ],
+      },
+    });
+  }
+
+  // 5. Individuele perceelmarker met identieke kleurcode (amber / groenschaal / blauw)
+  if (!map.getLayer(OVERVIEW_LAYER_IDS.POINT_CIRCLE)) {
+    map.addLayer({
+      id: OVERVIEW_LAYER_IDS.POINT_CIRCLE,
+      type: "circle",
+      source: OVERVIEW_SOURCE_ID,
+      maxzoom: MIN_PARCEL_INTERACTION_ZOOM,
+      filter: ["!", ["has", "point_count"]],
+      paint: {
+        "circle-radius": [
+          "interpolate",
+          ["linear"],
+          ["zoom"],
+          10,
+          6,
+          14,
+          8,
+          16.9,
+          10.5,
+        ],
+        "circle-color": [
+          "case",
+          ["==", ["get", "hasMutation"], 1],
+          "#f59e0b",
+          ["==", ["get", "isUnlocked"], 1],
+          [
+            "interpolate",
+            ["linear"],
+            ["get", "priceEuro"],
+            PRICE_COLOR_STOPS[0].euro,
+            PRICE_COLOR_STOPS[0].color,
+            PRICE_COLOR_STOPS[1].euro,
+            PRICE_COLOR_STOPS[1].color,
+            PRICE_COLOR_STOPS[2].euro,
+            PRICE_COLOR_STOPS[2].color,
+            PRICE_COLOR_STOPS[3].euro,
+            PRICE_COLOR_STOPS[3].color,
+          ],
+          "#2563eb",
+        ],
+        "circle-stroke-width": 2.2,
+        "circle-stroke-color": "#ffffff",
+      },
+    });
+  }
+
+  // 6. Compacte prijslabels (€ 1,35M / € 685k) op wijkniveau (z 14.5 -> 16.99)
+  if (!map.getLayer(OVERVIEW_LAYER_IDS.POINT_PRICE_LABEL)) {
+    map.addLayer({
+      id: OVERVIEW_LAYER_IDS.POINT_PRICE_LABEL,
+      type: "symbol",
+      source: OVERVIEW_SOURCE_ID,
+      minzoom: 14.5,
+      maxzoom: MIN_PARCEL_INTERACTION_ZOOM,
+      filter: [
+        "all",
+        ["!", ["has", "point_count"]],
+        ["==", ["get", "isUnlocked"], 1],
+      ],
+      layout: {
+        "text-field": ["get", "priceLabel"],
+        "text-font": ["Liberation Sans Bold"],
+        "text-size": 11,
+        "text-offset": [0, 1.45],
+        "text-anchor": "top",
+        "text-allow-overlap": false,
+      },
+      paint: {
+        "text-color": isAerial ? "#dcfce7" : "#14532d",
+        "text-halo-color": isAerial
+          ? "rgba(15, 23, 42, 0.9)"
+          : "rgba(255, 255, 255, 0.96)",
+        "text-halo-width": 1.8,
+      },
+    });
+  }
+}
+
+/**
+ * Werkt de GeoJSON overzichtspunten direct op de GPU bij (0ms).
+ */
+export function syncOverviewPoints(
+  map: MapLibreMap,
+  points: OverviewParcelPoint[]
+) {
+  const source = map.getSource(OVERVIEW_SOURCE_ID) as GeoJSONSource | undefined;
+  if (source && typeof source.setData === "function") {
+    source.setData(buildOverviewGeoJson(points));
   }
 }
 

@@ -139,6 +139,53 @@ export function KaartExplorer() {
     [selectedMap]
   );
 
+  // Combineer gevolgde/ontgrendelde percelen + actieve selectie voor multi-zoom overzicht (z < 17)
+  const overviewPoints = React.useMemo(() => {
+    const byCode = new Map<
+      string,
+      {
+        kadastraleAanduiding: string;
+        bagAdres?: string | null;
+        centroidLngLat: [number, number];
+        unlockedKoopsomCents?: number | null;
+        unlockedTransactiedatum?: string | null;
+        hasUnreadMutation?: boolean;
+        isFollowed?: boolean;
+        isSelected?: boolean;
+      }
+    >();
+
+    for (const item of Object.values(portfolioByCode)) {
+      byCode.set(item.kadastraleAanduiding, {
+        kadastraleAanduiding: item.kadastraleAanduiding,
+        bagAdres: item.bagAdres,
+        centroidLngLat: item.centroidLngLat,
+        unlockedKoopsomCents: item.unlockedKoopsomCents,
+        unlockedTransactiedatum: item.unlockedTransactiedatum,
+        hasUnreadMutation: item.hasUnreadMutation,
+        isFollowed: item.isFollowed,
+        isSelected: selectedMap.has(item.kadastraleAanduiding),
+      });
+    }
+
+    for (const sel of selectedParcels) {
+      if (!byCode.has(sel.kadastraleAanduiding)) {
+        byCode.set(sel.kadastraleAanduiding, {
+          kadastraleAanduiding: sel.kadastraleAanduiding,
+          bagAdres: sel.bagAdres ?? null,
+          centroidLngLat: sel.centroidLngLat,
+          unlockedKoopsomCents: null,
+          unlockedTransactiedatum: null,
+          hasUnreadMutation: false,
+          isFollowed: followedIds.has(sel.kadastraleAanduiding),
+          isSelected: true,
+        });
+      }
+    }
+
+    return Array.from(byCode.values());
+  }, [portfolioByCode, selectedParcels, selectedMap, followedIds]);
+
   const handleSelectLocation = React.useCallback(
     ({ lngLat, lookup }: { lngLat: [number, number]; lookup: PdokLookupDoc }) => {
       setActiveLookup(lookup);
@@ -400,7 +447,8 @@ export function KaartExplorer() {
           unlockedPriceMap={unlockedPriceMap}
           mutationParcels={mutationParcels}
           portfolioLookup={portfolioByCode}
-          showLegend={Object.keys(unlockedPriceMap).length > 0}
+          overviewPoints={overviewPoints}
+          showLegend={Object.keys(unlockedPriceMap).length > 0 || overviewPoints.length > 0}
           onToggleParcel={handleToggleParcel}
           onSelectParcelsBatch={handleSelectParcelsBatch}
           onOneClickUnlockMutation={handleOneClickUnlockMutation}

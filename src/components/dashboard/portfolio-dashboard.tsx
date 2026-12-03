@@ -114,6 +114,21 @@ export function PortfolioDashboard() {
     return out;
   }, [mapParcels]);
 
+  const overviewPoints = React.useMemo(
+    () =>
+      mapParcels.map((p) => ({
+        kadastraleAanduiding: p.kadastraleAanduiding,
+        bagAdres: p.bagAdres,
+        centroidLngLat: p.centroidLngLat,
+        unlockedKoopsomCents: p.unlockedKoopsomCents,
+        unlockedTransactiedatum: p.unlockedTransactiedatum,
+        hasUnreadMutation: p.hasUnreadMutation,
+        isFollowed: p.isFollowed,
+        isSelected: focusedCode === p.kadastraleAanduiding,
+      })),
+    [mapParcels, focusedCode]
+  );
+
   // Gefilterde portefeuillelijst voor het linker splitscherm
   const filteredParcels = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -571,6 +586,7 @@ export function PortfolioDashboard() {
             unlockedPriceMap={unlockedPriceMap}
             mutationParcels={mutationParcels}
             portfolioLookup={portfolioLookup}
+            overviewPoints={overviewPoints}
             showLegend={true}
             onViewportChange={setViewportBBox}
             onOneClickUnlockMutation={(parcel) => handleUnlockItems([parcel])}
