@@ -1,0 +1,43 @@
+import { clsx, type ClassValue } from "clsx";
+import { twMerge } from "tailwind-merge";
+
+export function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs));
+}
+
+/**
+ * Converteert WGS84 (EPSG:4326 lon/lat) naar Web Mercator (EPSG:3857 x/y meters)
+ * zodat client-side geselecteerde percelen direct met de uniforme PostGIS-projectie
+ * kunnen worden opgeslagen.
+ */
+export function lngLatToWebMercator(
+  lng: number,
+  lat: number
+): { x: number; y: number } {
+  const MAX_LAT = 85.05112878;
+  const clampedLat = Math.max(Math.min(lat, MAX_LAT), -MAX_LAT);
+  const R = 6378137.0;
+  const x = (lng * Math.PI * R) / 180.0;
+  const y = R * Math.log(Math.tan(Math.PI / 4 + (clampedLat * Math.PI) / 360.0));
+  return { x, y };
+}
+
+/**
+ * Formatteert kadastrale oppervlakte in m² volgens Nederlandse notatie.
+ */
+export function formatAreaM2(area?: number | null): string {
+  if (area == null || Number.isNaN(area) || area <= 0) return "—";
+  return `${Math.round(area).toLocaleString("nl-NL")} m²`;
+}
+
+/**
+ * Formatteert een bedrag in eurocenten naar Nederlandse euro-weergave.
+ */
+export function formatEuroFromCents(cents: number | bigint): string {
+  const euros = Number(cents) / 100;
+  return new Intl.NumberFormat("nl-NL", {
+    style: "currency",
+    currency: "EUR",
+    maximumFractionDigits: 0,
+  }).format(euros);
+}

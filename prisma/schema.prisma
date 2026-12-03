@@ -1,0 +1,198 @@
+// =============================================================================
+// KoopsomRadar — Prisma ORM Schema (PostgreSQL + PostGIS + PgBouncer/Supavisor)
+// =============================================================================
+// Serverless schaalbaarheid:
+// - `url`       -> Supavisor / PgBouncer Transaction Mode (poort 6543, ?pgbouncer=true)
+// - `directUrl` -> Directe PostgreSQL sessie-verbinding (poort 5432) voor migraties
+//
+// Aanvullende SQL-constraints & partial indexen (o.a. CHECK credits_balance >= 0
+// en `idx_unread_mutations` WHERE has_unread_mutation = true) worden beheerd in
+// `supabase/migrations/0001_initial_schema.sql` en `0002_rls_policies.sql`.
+// =============================================================================
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  directUrl  = env("DIRECT_URL")
+  extensions = [postgis, pgcrypto]
+}
+
+enum SubscriptionTier {
+  free
+  pro
+
+  @@map("subscription_tier")
+}
+
+enum CreditTransactionType {
+  bundle_purchase
+  subscription_grant
+  lookup
+  refund
+
+  @@map("credit_transaction_type")
+}
+
+model User {
+  id                   String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email                String           @unique
+  name                 String?
+  creditsBalance       Int              @default(0) @map("credits_balance")
+  subscriptionTier     SubscriptionTier @default(free) @map("subscription_tier")
+  mollieCustomerId     String?          @unique @map("mollie_customer_id")
+  mollieSubscriptionId String?          @unique @map("mollie_subscription_id")
+  subscriptionStatus   String?          @map("subscription_status")
+  currentPeriodEnd     DateTime?        @map("current_period_end") @db.Timestamptz(6)
+  createdAt            DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  billingProfile     BillingProfile?
+  invoices           Invoice[]
+  parcelUnlocks      UserParcelUnlock[]
+  followedParcels    FollowedParcel[]
+  creditTransactions CreditTransaction[]
+  notifications      Notification[]
+
+  @@map("users")
+}
+
+model BillingProfile {
+  userId        String  @id @map("user_id") @db.Uuid
+  companyName   String? @map("company_name")
+  kvkNumber     String? @map("kvk_number")
+  vatNumber     String? @map("vat_number")
+  streetAddress String? @map("street_address")
+  postalCode    String? @map("postal_code")
+  city          String?
+  country       String  @default("NL")
+  billingEmail  String? @map("billing_email")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("billing_profiles")
+}
+
+model Invoice {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  invoiceNumber   String   @unique @map("invoice_number")
+  userId          String   @map("user_id") @db.Uuid
+  molliePaymentId String   @unique @map("mollie_payment_id")
+  description     String
+  amountExclVat   Int      @map("amount_excl_vat")
+  vatAmount       Int      @map("vat_amount")
+  amountInclVat   Int      @map("amount_incl_vat")
+  billingSnapshot Json     @map("billing_snapshot") @db.JsonB
+  pdfUrl          String?  @map("pdf_url")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user               User                @relation(fields: [userId], references: [id], onDelete: Restrict)
+  creditTransactions CreditTransaction[]
+
+  @@index([userId], map: "idx_invoices_user_id")
+  @@map("invoices")
+}
+
+model Parcel {
+  id                         String                               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  kadastraleAanduiding       String                               @unique @map("kadastrale_aanduiding")
+  bagAdres                   String?                              @map("bag_adres")
+  postcode                   String?
+  huisnummer                 String?
+  centroid                   Unsupported("geometry(Point, 3857)")
+  latestKoopsom              BigInt?                              @map("latest_koopsom")
+  latestTransactiedatum      DateTime?                            @map("latest_transactiedatum") @db.Date
+  actualiteitRechtensituatie DateTime?                            @map("actualiteit_rechtensituatie") @db.Timestamptz(6)
+  lastCheckedAt              DateTime?                            @map("last_checked_at") @db.Timestamptz(6)
+
+  priceHistory    ParcelPriceHistory[]
+  userUnlocks     UserParcelUnlock[]
+  followedParcels FollowedParcel[]
+  notifications   Notification[]
+
+  @@index([centroid], type: Gist, map: "idx_parcels_centroid_gist")
+  @@index([lastCheckedAt], map: "idx_parcels_last_checked_at")
+  @@map("parcels")
+}
+
+model ParcelPriceHistory {
+  id                   String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  parcelId             String   @map("parcel_id") @db.Uuid
+  koopsom              BigInt
+  transactiedatum      DateTime @db.Date
+  rechtensituatieDatum DateTime @map("rechtensituatie_datum") @db.Date
+  fetchedAt            DateTime @default(now()) @map("fetched_at") @db.Timestamptz(6)
+
+  parcel  Parcel             @relation(fields: [parcelId], references: [id], onDelete: Cascade)
+  unlocks UserParcelUnlock[]
+
+  @@unique([parcelId, rechtensituatieDatum], map: "uq_parcel_price_history_parcel_rechtensituatie")
+  @@index([parcelId], map: "idx_parcel_price_history_parcel_id")
+  @@map("parcel_price_history")
+}
+
+model UserParcelUnlock {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  parcelId       String   @map("parcel_id") @db.Uuid
+  priceHistoryId String   @map("price_history_id") @db.Uuid
+  unlockedAt     DateTime @default(now()) @map("unlocked_at") @db.Timestamptz(6)
+
+  user         User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parcel       Parcel             @relation(fields: [parcelId], references: [id], onDelete: Cascade)
+  priceHistory ParcelPriceHistory @relation(fields: [priceHistoryId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, priceHistoryId], map: "uq_user_parcel_unlocks_user_price_history")
+  @@index([userId, parcelId], map: "idx_user_parcel_unlocks_user_parcel")
+  @@map("user_parcel_unlocks")
+}
+
+model FollowedParcel {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId            String   @map("user_id") @db.Uuid
+  parcelId          String   @map("parcel_id") @db.Uuid
+  hasUnreadMutation Boolean  @default(false) @map("has_unread_mutation")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parcel Parcel @relation(fields: [parcelId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, parcelId], map: "uq_followed_parcels_user_parcel")
+  @@index([parcelId], map: "idx_followed_parcels_parcel_id")
+  @@map("followed_parcels")
+}
+
+model CreditTransaction {
+  id          String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId      String                @map("user_id") @db.Uuid
+  amount      Int
+  type        CreditTransactionType
+  invoiceId   String?               @map("invoice_id") @db.Uuid
+  description String
+  createdAt   DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  invoice Invoice? @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+
+  @@index([userId], map: "idx_credit_transactions_user_id")
+  @@map("credit_transactions")
+}
+
+model Notification {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  parcelId  String?  @map("parcel_id") @db.Uuid
+  title     String
+  message   String
+  isRead    Boolean  @default(false) @map("is_read")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parcel Parcel? @relation(fields: [parcelId], references: [id], onDelete: SetNull)
+
+  @@index([userId], map: "idx_notifications_user_id")
+  @@map("notifications")
+}

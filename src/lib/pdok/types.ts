@@ -1,0 +1,61 @@
+export interface PdokSuggestDoc {
+  id: string;
+  type: "adres" | "perceel" | "weg" | "postcode" | "woonplaats" | "gemeente" | string;
+  weergavenaam: string;
+  adrestype?: string;
+  score: number;
+}
+
+export interface PdokSuggestResponse {
+  response: {
+    numFound: number;
+    docs: PdokSuggestDoc[];
+  };
+  highlighting?: Record<string, { suggest?: string[] }>;
+}
+
+export interface PdokLookupDoc {
+  id: string;
+  type: string;
+  weergavenaam: string;
+  centroide_ll?: string;
+  centroide_rd?: string;
+  gekoppeld_perceel?: string[];
+  kadastrale_aanduiding?: string;
+  straatnaam?: string;
+  huisnummer?: number;
+  huisletter?: string;
+  huisnummertoevoeging?: string;
+  huis_nlt?: string;
+  postcode?: string;
+  woonplaatsnaam?: string;
+  gemeentenaam?: string;
+  provincienaam?: string;
+  nummeraanduiding_id?: string;
+}
+
+export interface PdokLookupResponse {
+  response: {
+    numFound: number;
+    docs: PdokLookupDoc[];
+  };
+}
+
+export interface SelectedParcel {
+  kadastraleAanduiding: string;
+  identificatieLokaalId?: string;
+  kadastraleGemeente?: string;
+  akrGemeenteCode?: string;
+  sectie?: string;
+  perceelnummer?: number;
+  oppervlakte?: number;
+  soortGrootte?: string;
+  bagAdres?: string;
+  postcode?: string;
+  huisnummer?: string;
+  centroidLngLat: [number, number];
+  centroidMercator: { x: number; y: number };
+  selectedAt: number;
+  /** Optimistic UI status (Fase 1 lokale demo-status, Fase 2 gekoppeld aan API) */
+  optimisticFollowed?: boolean;
+}
