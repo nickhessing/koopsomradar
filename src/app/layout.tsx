@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
-import { JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import { Inter, JetBrains_Mono } from "next/font/google";
 import { Providers } from "@/components/providers";
 import { Navbar } from "@/components/layout/navbar";
 import "./globals.css";
 
-const plusJakarta = Plus_Jakarta_Sans({
+const inter = Inter({
   subsets: ["latin"],
-  variable: "--font-plus-jakarta",
+  variable: "--font-inter",
   weight: ["400", "500", "600", "700"],
   display: "swap",
 });
@@ -19,9 +19,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "KoopsomRadar — Kadastrale Kaart & Koopsommen Opvragen",
+  title: "KoopsomRadar — Kadastrale Kaart & Koopsommen",
   description:
-    "Zoek razendsnel Nederlandse adressen en kadastrale percelen op een 60fps interactieve kaart, volg percelen op mutaties en vraag direct koopsommen op.",
+    "Zoek Nederlandse adressen en percelen op een snelle interactieve kaart, volg kadastrale mutaties en bekijk direct koopsommen.",
 };
 
 export default function RootLayout({
@@ -30,11 +30,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html
-      lang="nl"
-      className={`${plusJakarta.variable} ${jetbrainsMono.variable}`}
-    >
-      <body className="min-h-screen bg-white text-slate-900 antialiased">
+    <html lang="nl" className={`${inter.variable} ${jetbrainsMono.variable}`}>
+      <body className="min-h-screen bg-white text-slate-900 antialiased selection:bg-blue-100 selection:text-blue-900">
         <Providers>
           <Navbar />
           {children}

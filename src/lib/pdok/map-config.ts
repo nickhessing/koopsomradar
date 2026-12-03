@@ -277,14 +277,15 @@ export function buildSelectedOutlineFilter(
 export function buildSelectedOutlineColorExpression(
   state: ParcelLayerVisualState,
   isAerial: boolean
-): ExpressionSpecification {
+): ExpressionSpecification | string {
+  const fallback = isAerial ? "#60a5fa" : "#1d4ed8";
   const unlockedCodes = Object.keys(state.unlockedPriceMap ?? {});
   const cases: unknown[] = ["case"];
 
   if (state.selectedIds.length > 0) {
     cases.push(
       ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", state.selectedIds]],
-      isAerial ? "#60a5fa" : "#1d4ed8"
+      fallback
     );
   }
 
@@ -295,7 +296,11 @@ export function buildSelectedOutlineColorExpression(
     );
   }
 
-  cases.push(isAerial ? "#60a5fa" : "#1d4ed8");
+  if (cases.length === 1) {
+    return fallback;
+  }
+
+  cases.push(fallback);
   return cases as ExpressionSpecification;
 }
 

@@ -11,7 +11,6 @@ import {
   AlertCircle,
   BellRing,
   Loader2,
-  LocateFixed,
   Minus,
   Plus,
   ZoomIn,
@@ -777,17 +776,17 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
         {/* Laden / Foutmelding overlay */}
         {isStyleLoading && (
           <div className="pointer-events-none absolute top-4 left-1/2 z-20 -translate-x-1/2">
-            <div className="flex items-center gap-2 rounded-full border border-slate-200/90 bg-white/95 px-3.5 py-1.5 text-xs font-medium text-slate-700 shadow-md backdrop-blur-md">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
-              Kadastrale vector tiles laden...
+            <div className="flex items-center gap-2 rounded-full border border-slate-200/80 bg-white/95 px-3.5 py-1.5 text-xs font-medium text-slate-600 shadow-sm backdrop-blur-md">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-500" strokeWidth={1.75} />
+              Kaart laden...
             </div>
           </div>
         )}
 
         {mapError && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-50/90 p-6 backdrop-blur-xs">
-            <div className="max-w-md rounded-2xl border border-red-200 bg-white p-5 text-center shadow-lg">
-              <AlertCircle className="mx-auto mb-2.5 h-6 w-6 text-red-500" />
+            <div className="max-w-md rounded-2xl border border-red-200/80 bg-white p-5 text-center shadow-lg">
+              <AlertCircle className="mx-auto mb-2.5 h-6 w-6 text-red-500" strokeWidth={1.75} />
               <p className="text-sm font-semibold text-slate-900">
                 Kaart kon niet worden geladen
               </p>
@@ -798,111 +797,78 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
 
         {/* Hover Banner voor knipperend mutatie-perceel (AVG & Kadaster-compliant tekst) */}
         {hoveredInfo?.mutationParcel && (
-          <div className="pointer-events-none absolute top-16 left-1/2 z-30 w-[min(92%,480px)] -translate-x-1/2">
-            <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50/98 px-3.5 py-2.5 text-xs text-amber-950 shadow-[0_12px_32px_rgba(180,83,9,0.2)] backdrop-blur-md">
-              <BellRing className="mt-0.5 h-4 w-4 shrink-0 animate-pulse text-amber-600" />
+          <div className="pointer-events-none absolute top-16 left-1/2 z-30 w-[min(92%,460px)] -translate-x-1/2">
+            <div className="flex items-start gap-2.5 rounded-xl border border-amber-300/80 bg-white/98 px-3.5 py-2.5 text-xs text-slate-800 shadow-[0_12px_32px_rgba(15,23,42,0.12)] backdrop-blur-md">
+              <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" strokeWidth={1.75} />
               <div className="leading-snug">
-                <span className="font-mono font-semibold text-amber-900">
+                <span className="font-mono font-semibold text-slate-900">
                   {hoveredInfo.kadastraleAanduiding}
                 </span>
-                {" — "}
-                Nieuwe kadastrale mutatie geregistreerd op{" "}
-                <strong className="font-semibold">
+                {" · "}
+                Nieuwe kadastrale mutatie op{" "}
+                <strong className="font-semibold text-slate-900">
                   {formatDutchDate(
                     hoveredInfo.mutationParcel.actualiteitRechtensituatie
                   )}
                 </strong>
                 .{" "}
-                {hoveredInfo.isOverviewPoint
-                  ? "Klik om in te zoomen naar het perceel."
-                  : "Klik om de koopsom op te halen (1 credit)."}
+                <span className="text-slate-500">
+                  {hoveredInfo.isOverviewPoint
+                    ? "Klik om in te zoomen."
+                    : "Klik voor koopsom (1 credit)."}
+                </span>
               </div>
             </div>
           </div>
         )}
 
-        {/* Linksonder: Zoom-pill (bij z < 17) + Prijsintensiteit Legenda + 60fps Hover Readout */}
+        {/* Linksonder: Zoom-pill (bij z < 17) + Compacte Legenda + Hover Readout */}
         <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex max-w-[calc(100%-10rem)] flex-col items-start gap-2">
           {!isStyleLoading && !mapError && isBelowParcelZoom && (
             <button
               type="button"
               onClick={() => mapRef.current?.easeTo({ zoom: 17.4, duration: 550 })}
-              className="pointer-events-auto flex items-center gap-2 rounded-xl border border-slate-200/90 bg-white/95 px-3 py-1.5 text-xs font-medium text-slate-800 shadow-md backdrop-blur-md transition-all hover:border-blue-300 hover:text-blue-700 cursor-pointer"
+              className="pointer-events-auto flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white/95 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-[0_4px_16px_rgba(15,23,42,0.08)] backdrop-blur-md transition-colors hover:border-slate-300 hover:text-slate-950 cursor-pointer"
             >
-              <ZoomIn className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+              <ZoomIn className="h-3.5 w-3.5 shrink-0 text-slate-500" strokeWidth={1.75} />
               <span>
                 {overviewPoints.length > 0
-                  ? `Overzicht (${overviewPoints.length} ${
+                  ? `${overviewPoints.length} ${
                       overviewPoints.length === 1 ? "perceel" : "percelen"
-                    }) · Zoom naar perceelgrenzen`
-                  : "Zoom in om kadastrale percelen te selecteren"}
-              </span>
-              <span className="shrink-0 rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-blue-700">
-                z{zoom.toFixed(1)} → z17
+                    } in overzicht · Zoom in`
+                  : "Zoom in voor perceelgrenzen"}
               </span>
             </button>
           )}
 
-          {showLegend && (
-            <div className="pointer-events-auto rounded-xl border border-slate-200/90 bg-white/95 px-3 py-2 text-[11px] shadow-md backdrop-blur-md">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                <div className="flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-full border border-blue-700 bg-blue-600/75" />
-                  <span className="text-slate-700">Gevolgd</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-full border border-amber-600 bg-amber-500" />
-                  <span className="text-slate-700">Nieuwe mutatie</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-slate-500">Koopsom:</span>
-                  <span className="font-mono text-[10px] text-slate-500">
-                    {PRICE_COLOR_STOPS[0].label}
-                  </span>
-                  <span
-                    className="h-2.5 w-20 rounded-full border border-emerald-900/15"
-                    style={{
-                      background:
-                        "linear-gradient(90deg, #bbf7d0 0%, #4ade80 35%, #16a34a 70%, #15803d 100%)",
-                    }}
-                  />
-                  <span className="font-mono text-[10px] font-medium text-emerald-800">
-                    {PRICE_COLOR_STOPS[3].label}
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
-
           {hoveredCluster ? (
-            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200/90 bg-white/95 px-3 py-1.5 text-xs shadow-md backdrop-blur-md">
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200/80 bg-white/95 px-3 py-1.5 text-xs shadow-[0_4px_16px_rgba(15,23,42,0.08)] backdrop-blur-md">
               <span
                 className={cn(
-                  "h-2.5 w-2.5 rounded-full",
+                  "h-2 w-2 rounded-full",
                   hoveredCluster.hasMutation
-                    ? "animate-pulse bg-amber-500"
+                    ? "bg-amber-500"
                     : hoveredCluster.unlockedCount > 0
                       ? "bg-emerald-600"
                       : "bg-blue-600"
                 )}
               />
-              <span className="font-semibold text-slate-900">
-                {hoveredCluster.pointCount} percelen in dit gebied
+              <span className="font-medium text-slate-900">
+                {hoveredCluster.pointCount} percelen
               </span>
               {hoveredCluster.unlockedCount > 0 && (
-                <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-800">
-                  {hoveredCluster.unlockedCount} met koopsom
+                <span className="text-emerald-700">
+                  {hoveredCluster.unlockedCount} ontgrendeld
                 </span>
               )}
               {hoveredCluster.hasMutation && (
-                <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
-                  Nieuwe mutatie
+                <span className="font-medium text-amber-700">
+                  · Nieuwe mutatie
                 </span>
               )}
-              <span className="text-slate-400">· Klik om in te zoomen</span>
             </div>
           ) : hoveredInfo ? (
-            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200/90 bg-white/95 px-3 py-1.5 text-xs shadow-md backdrop-blur-md">
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200/80 bg-white/95 px-3 py-1.5 text-xs shadow-[0_4px_16px_rgba(15,23,42,0.08)] backdrop-blur-md">
               <span
                 className={cn(
                   "h-2 w-2 rounded-full",
@@ -913,89 +879,82 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
                       : "bg-blue-600"
                 )}
               />
-              <span className="font-mono font-semibold text-slate-900">
+              <span className="font-mono text-[11px] font-medium text-slate-900">
                 {hoveredInfo.kadastraleAanduiding}
               </span>
               {hoveredInfo.gemeente && (
                 <span className="text-slate-500">{hoveredInfo.gemeente}</span>
               )}
               {hoveredInfo.oppervlakte ? (
-                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-700">
+                <span className="font-mono text-[11px] text-slate-500 tabular-nums">
                   {formatAreaM2(hoveredInfo.oppervlakte)}
                 </span>
               ) : null}
               {hoveredInfo.unlockedKoopsomCents != null && (
-                <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-800">
+                <span className="font-mono text-[11px] font-semibold text-emerald-700 tabular-nums">
                   {formatEuroFromCents(hoveredInfo.unlockedKoopsomCents)}
                   {hoveredInfo.unlockedTransactiedatum
                     ? ` · ${formatDutchDate(hoveredInfo.unlockedTransactiedatum)}`
                     : ""}
                 </span>
               )}
-              {hoveredInfo.isOverviewPoint && (
-                <span className="text-slate-400">· Klik om in te zoomen</span>
-              )}
             </div>
-          ) : (
-            <div className="hidden items-center gap-2 rounded-lg border border-slate-200/80 bg-white/90 px-2.5 py-1 text-[11px] text-slate-600 shadow-xs backdrop-blur-md sm:flex">
-              <span className="font-mono font-medium text-slate-800">
-                Zoom {zoom.toFixed(1)}
+          ) : null}
+
+          {showLegend && (
+            <div className="pointer-events-auto flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-slate-200/80 bg-white/92 px-3 py-1.5 text-[11px] text-slate-600 shadow-[0_2px_12px_rgba(15,23,42,0.06)] backdrop-blur-md">
+              <span className="flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-blue-600" />
+                Gevolgd
               </span>
-              <span className="text-slate-300">|</span>
-              <span>
-                {isBelowParcelZoom
-                  ? "Klik op een cluster of marker om in te zoomen"
-                  : interactionMode === "box"
-                    ? "Sleep een kader over een straat of blok"
-                    : onSelectParcelsBatch
-                      ? "Klik op perceel · Shift + sleep voor blokselectie"
-                      : "Klik op knipperend perceel voor directe koopsom"}
+              <span className="flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-amber-500" />
+                Mutatie
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="font-mono text-[10px] text-slate-400">
+                  {PRICE_COLOR_STOPS[0].label}
+                </span>
+                <span
+                  className="h-2 w-14 rounded-full"
+                  style={{
+                    background:
+                      "linear-gradient(90deg, #bbf7d0 0%, #4ade80 35%, #16a34a 70%, #15803d 100%)",
+                  }}
+                />
+                <span className="font-mono text-[10px] font-medium text-emerald-700">
+                  {PRICE_COLOR_STOPS[3].label}
+                </span>
               </span>
             </div>
           )}
         </div>
 
         {/* Zoom-knoppen (rechtsonder boven verplichte bronvermelding) */}
-        <div className="pointer-events-auto absolute right-3 bottom-12 z-20 flex flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white/95 shadow-md backdrop-blur-md">
+        <div className="pointer-events-auto absolute right-3 bottom-11 z-20 flex flex-col overflow-hidden rounded-xl border border-slate-200/80 bg-white/95 shadow-[0_4px_16px_rgba(15,23,42,0.08)] backdrop-blur-md">
           <button
             type="button"
             onClick={() => mapRef.current?.zoomIn({ duration: 220 })}
             aria-label="Inzoomen"
-            className="flex h-9 w-9 items-center justify-center text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-950 cursor-pointer"
+            className="flex h-8 w-8 items-center justify-center text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-950 cursor-pointer"
           >
-            <Plus className="h-4 w-4" />
+            <Plus className="h-4 w-4" strokeWidth={1.75} />
           </button>
-          <div className="h-px bg-slate-200/80" />
+          <div className="h-px bg-slate-100" />
           <button
             type="button"
             onClick={() => mapRef.current?.zoomOut({ duration: 220 })}
             aria-label="Uitzoomen"
-            className="flex h-9 w-9 items-center justify-center text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-950 cursor-pointer"
+            className="flex h-8 w-8 items-center justify-center text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-950 cursor-pointer"
           >
-            <Minus className="h-4 w-4" />
-          </button>
-          <div className="h-px bg-slate-200/80" />
-          <button
-            type="button"
-            onClick={() =>
-              mapRef.current?.flyTo({
-                center: DEFAULT_MAP_VIEW.center,
-                zoom: DEFAULT_MAP_VIEW.zoom,
-                essential: true,
-              })
-            }
-            aria-label="Terug naar startweergave"
-            title="Startweergave"
-            className="flex h-9 w-9 items-center justify-center text-slate-700 transition-colors hover:bg-slate-100 hover:text-blue-600 cursor-pointer"
-          >
-            <LocateFixed className="h-4 w-4" />
+            <Minus className="h-4 w-4" strokeWidth={1.75} />
           </button>
         </div>
 
         {/* VERPLICHTE BRONVERMELDING (Kadaster Algemene Leveringsvoorwaarden CC-BY) */}
         <div
           id="kadaster-attribution"
-          className="pointer-events-auto absolute right-3 bottom-3 z-20 rounded-md border border-slate-200/90 bg-white/92 px-2.5 py-1 text-[11px] font-medium text-slate-700 shadow-xs backdrop-blur-sm"
+          className="pointer-events-auto absolute right-3 bottom-3 z-20 rounded-lg border border-slate-200/70 bg-white/90 px-2.5 py-1 text-[10px] font-medium text-slate-500 backdrop-blur-sm"
         >
           Kaartgegevens: © Kadaster (CC-BY) | BAG
         </div>

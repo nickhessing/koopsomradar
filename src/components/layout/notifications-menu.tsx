@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bell, BellRing, CheckCheck, ExternalLink } from "lucide-react";
+import { Bell, CheckCheck } from "lucide-react";
 import type { NotificationItem } from "@/lib/monitoring/types";
 import { cn, formatDutchDate } from "@/lib/utils";
 
@@ -51,7 +51,7 @@ export function NotificationsMenu() {
   });
 
   const unreadCount = data?.unreadCount ?? 0;
-  const items = (data?.notifications ?? []).slice(0, 6);
+  const items = (data?.notifications ?? []).slice(0, 5);
 
   return (
     <div ref={ref} className="relative">
@@ -59,37 +59,31 @@ export function NotificationsMenu() {
         type="button"
         id="btn-notifications-bell"
         onClick={() => setOpen((v) => !v)}
-        aria-label="Meldingen openen"
+        aria-label="Meldingen"
         className={cn(
-          "relative flex h-8 w-8 items-center justify-center rounded-lg border transition-colors cursor-pointer",
+          "relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors cursor-pointer",
           open
-            ? "border-blue-300 bg-blue-50 text-blue-700"
-            : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+            ? "bg-slate-100 text-slate-950"
+            : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
         )}
       >
-        {unreadCount > 0 ? (
-          <BellRing className="h-4 w-4 text-amber-600" />
-        ) : (
-          <Bell className="h-4 w-4" />
-        )}
+        <Bell className="h-4 w-4" strokeWidth={1.8} />
         {unreadCount > 0 && (
-          <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[10px] font-bold text-white shadow-xs">
-            {unreadCount > 9 ? "9+" : unreadCount}
-          </span>
+          <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-white" />
         )}
       </button>
 
       {open && (
-        <div className="absolute right-0 top-full z-50 mt-2 w-[340px] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-2xl border border-slate-200/95 bg-white shadow-[0_14px_40px_rgba(15,23,42,0.16)]">
-          <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
+        <div className="absolute right-0 top-full z-50 mt-2 w-[340px] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_16px_48px_rgba(15,23,42,0.12)]">
+          <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
             <span className="text-xs font-semibold text-slate-900">
-              Mutatie-meldingen ({unreadCount} ongelezen)
+              Meldingen
             </span>
             {unreadCount > 0 && (
               <button
                 type="button"
                 onClick={() => markReadMutation.mutate({ markAll: true })}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:underline cursor-pointer"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
               >
                 <CheckCheck className="h-3.5 w-3.5" />
                 Alles gelezen
@@ -97,10 +91,10 @@ export function NotificationsMenu() {
             )}
           </div>
 
-          <div className="max-h-80 divide-y divide-slate-100 overflow-y-auto">
+          <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto">
             {items.length === 0 ? (
-              <div className="px-4 py-8 text-center text-xs text-slate-500">
-                Geen recente kadastrale mutatie-meldingen.
+              <div className="px-4 py-8 text-center text-xs text-slate-400">
+                Geen recente meldingen
               </div>
             ) : (
               items.map((n) => (
@@ -112,29 +106,29 @@ export function NotificationsMenu() {
                     }
                   }}
                   className={cn(
-                    "cursor-pointer px-4 py-3 transition-colors hover:bg-slate-50",
-                    !n.isRead && "bg-amber-50/45"
+                    "cursor-pointer px-4 py-3 transition-colors hover:bg-slate-50/80",
+                    !n.isRead && "bg-amber-50/35"
                   )}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-slate-900">
+                    <span className="text-xs font-medium text-slate-900">
                       {n.title}
                     </span>
                     {!n.isRead && (
-                      <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
                     )}
                   </div>
-                  <p className="mt-1 text-[11px] leading-snug text-slate-600">
+                  <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-slate-500">
                     {n.message}
                   </p>
-                  <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-400">
+                  <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-400">
                     <span>{formatDutchDate(n.createdAt)}</span>
                     <Link
                       href="/dashboard"
                       onClick={() => setOpen(false)}
-                      className="font-medium text-blue-600 hover:underline"
+                      className="font-medium text-slate-700 hover:text-blue-600"
                     >
-                      Open portefeuille →
+                      Bekijk →
                     </Link>
                   </div>
                 </div>
@@ -142,14 +136,13 @@ export function NotificationsMenu() {
             )}
           </div>
 
-          <div className="border-t border-slate-100 bg-slate-50/80 px-4 py-2 text-center">
+          <div className="border-t border-slate-100 bg-slate-50/60 px-4 py-2.5 text-center">
             <Link
               href="/dashboard/meldingen"
               onClick={() => setOpen(false)}
-              className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-blue-700"
+              className="text-xs font-medium text-slate-600 hover:text-slate-950"
             >
-              Alle meldingen & Fan-Out Queue status
-              <ExternalLink className="h-3 w-3" />
+              Alle meldingen bekijken
             </Link>
           </div>
         </div>

@@ -2,20 +2,16 @@
 
 import * as React from "react";
 import {
+  AlertTriangle,
   BoxSelect,
-  Map as MapIcon,
-  MousePointer2,
+  Check,
   Satellite,
-  ShieldCheck,
+  X,
 } from "lucide-react";
 import { AddressSearch } from "./address-search";
 import { CadastralMap, type CadastralMapHandle } from "./cadastral-map";
 import { SelectionPanel } from "./selection-panel";
-import {
-  QUICK_JUMP_CITIES,
-  type BasemapMode,
-  type InteractionMode,
-} from "@/lib/pdok/map-config";
+import type { BasemapMode, InteractionMode } from "@/lib/pdok/map-config";
 import type { PdokLookupDoc, SelectedParcel } from "@/lib/pdok/types";
 import type { PortfolioParcelItem } from "@/lib/data/types";
 import {
@@ -37,17 +33,11 @@ export function KaartExplorer() {
     () => new Map()
   );
   const [activeLookup, setActiveLookup] = React.useState<PdokLookupDoc | null>(null);
-  const [lastSelectionMetric, setLastSelectionMetric] = React.useState<{
-    count: number;
-    durationMs: number;
-    mode: "click" | "box";
-  } | null>(null);
   const [actionFeedback, setActionFeedback] = React.useState<{
     type: "success" | "error";
     message: string;
   } | null>(null);
 
-  // Fase 2: Live portefeuille, account-credits en Optimistic UI mutations
   const { data: account } = useAccountQuery();
   const { data: portfolioData } = usePortfolioQuery();
   const followMutation = useFollowParcelsMutation();
@@ -232,24 +222,20 @@ export function KaartExplorer() {
     []
   );
 
-  const handleToggleParcel = React.useCallback(
-    (parcel: SelectedParcel, durationMs: number) => {
-      setSelectedMap((prev) => {
-        const next = new Map(prev);
-        if (next.has(parcel.kadastraleAanduiding)) {
-          next.delete(parcel.kadastraleAanduiding);
-        } else {
-          next.set(parcel.kadastraleAanduiding, parcel);
-        }
-        return next;
-      });
-      setLastSelectionMetric({ count: 1, durationMs, mode: "click" });
-    },
-    []
-  );
+  const handleToggleParcel = React.useCallback((parcel: SelectedParcel) => {
+    setSelectedMap((prev) => {
+      const next = new Map(prev);
+      if (next.has(parcel.kadastraleAanduiding)) {
+        next.delete(parcel.kadastraleAanduiding);
+      } else {
+        next.set(parcel.kadastraleAanduiding, parcel);
+      }
+      return next;
+    });
+  }, []);
 
   const handleSelectParcelsBatch = React.useCallback(
-    (parcels: SelectedParcel[], durationMs: number) => {
+    (parcels: SelectedParcel[]) => {
       setSelectedMap((prev) => {
         const next = new Map(prev);
         for (const parcel of parcels) {
@@ -260,11 +246,6 @@ export function KaartExplorer() {
           });
         }
         return next;
-      });
-      setLastSelectionMetric({
-        count: parcels.length,
-        durationMs,
-        mode: "box",
       });
     },
     []
@@ -280,7 +261,6 @@ export function KaartExplorer() {
 
   const handleClearAll = React.useCallback(() => {
     setSelectedMap(new Map());
-    setLastSelectionMetric(null);
     setActionFeedback(null);
   }, []);
 
@@ -302,7 +282,7 @@ export function KaartExplorer() {
           onSuccess: (res) => {
             setActionFeedback({
               type: "success",
-              message: `${res.removedCount} perceel/percelen verwijderd uit Mijn Omgeving.`,
+              message: `${res.removedCount} perceel/percelen niet meer gevolgd.`,
             });
           },
           onError: (err) => {
@@ -393,9 +373,7 @@ export function KaartExplorer() {
           });
           setActionFeedback({
             type: "success",
-            message: `${res.newlyUnlockedCount} koopsom(men) ontgrendeld (${res.creditsChargedTotal} credit${
-              res.creditsChargedTotal === 1 ? "" : "s"
-            } afgeschreven · saldo: ${res.newCreditsBalance}).`,
+            message: `${res.newlyUnlockedCount} koopsom(men) ontgrendeld (${res.creditsChargedTotal} cr · saldo ${res.newCreditsBalance} cr).`,
           });
         },
         onError: (err) => {
@@ -422,7 +400,7 @@ export function KaartExplorer() {
           onSuccess: (res) => {
             setActionFeedback({
               type: "success",
-              message: `Koopsom voor ${parcel.kadastraleAanduiding} opgehaald (1 credit · saldo: ${res.newCreditsBalance}).`,
+              message: `Koopsom voor ${parcel.kadastraleAanduiding} opgehaald (1 cr · saldo ${res.newCreditsBalance} cr).`,
             });
           },
           onError: (err) => {
@@ -434,9 +412,11 @@ export function KaartExplorer() {
     [bulkUnlockMutation]
   );
 
+  const hasOpenPanel = selectedParcels.length > 0 || Boolean(activeLookup);
+
   return (
     <div className="flex h-[calc(100vh-3.5rem)] w-full flex-col overflow-hidden">
-      {/* Volledig interactieve kaartcontainer */}
+      {/* Volledig ademende interactieve kaartcontainer */}
       <div className="relative flex-1 overflow-hidden">
         <CadastralMap
           ref={mapRef}
@@ -448,145 +428,129 @@ export function KaartExplorer() {
           mutationParcels={mutationParcels}
           portfolioLookup={portfolioByCode}
           overviewPoints={overviewPoints}
-          showLegend={Object.keys(unlockedPriceMap).length > 0 || overviewPoints.length > 0}
+          showLegend={
+            Object.keys(unlockedPriceMap).length > 0 || overviewPoints.length > 0
+          }
           onToggleParcel={handleToggleParcel}
           onSelectParcelsBatch={handleSelectParcelsBatch}
           onOneClickUnlockMutation={handleOneClickUnlockMutation}
         />
 
-        {/* Bovenste zwevende bedieningslaag */}
-        <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-start justify-between gap-3">
-          {/* Links: PDOK Locatieserver Zoekbalk + Snelle steden */}
-          <div className="pointer-events-auto relative z-30 flex w-full max-w-[420px] flex-col gap-2">
-            <AddressSearch onSelectLocation={handleSelectLocation} />
-
-            <div className="hidden items-center gap-1.5 sm:flex">
-              {QUICK_JUMP_CITIES.map((city) => (
-                <button
-                  key={city.label}
-                  type="button"
-                  onClick={() => mapRef.current?.flyTo(city.center, city.zoom)}
-                  className="rounded-full border border-slate-200/80 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-slate-600 shadow-2xs backdrop-blur-md transition-all hover:border-blue-300 hover:bg-white hover:text-blue-700 cursor-pointer"
-                >
-                  {city.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Midden: Selectietool (Klikken vs Selecteer straat) & Kaartlaag */}
-          <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+        {/* Zwevende feedback-toast wanneer selectiepaneel gesloten is */}
+        {!hasOpenPanel && actionFeedback && (
+          <div className="pointer-events-none absolute top-4 left-1/2 z-30 -translate-x-1/2">
             <div
-              role="group"
-              aria-label="Selectietool"
-              className="flex items-center rounded-xl border border-slate-200/90 bg-white/95 p-1 shadow-[0_8px_24px_rgba(15,23,42,0.1)] backdrop-blur-md"
+              className={cn(
+                "pointer-events-auto flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium shadow-md backdrop-blur-md",
+                actionFeedback.type === "success"
+                  ? "border-emerald-200 bg-white/95 text-emerald-900"
+                  : "border-red-200 bg-white/95 text-red-800"
+              )}
             >
+              {actionFeedback.type === "error" ? (
+                <AlertTriangle className="h-3.5 w-3.5 text-red-500" />
+              ) : (
+                <Check className="h-3.5 w-3.5 text-emerald-600" />
+              )}
+              <span>{actionFeedback.message}</span>
               <button
                 type="button"
-                id="tool-mode-click"
-                onClick={() => setInteractionMode("click")}
-                className={cn(
-                  "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all cursor-pointer",
-                  interactionMode === "click"
-                    ? "bg-slate-900 text-white shadow-2xs"
-                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                )}
+                onClick={() => setActionFeedback(null)}
+                className="ml-1 text-slate-400 hover:text-slate-700 cursor-pointer"
               >
-                <MousePointer2 className="h-3.5 w-3.5" />
-                Aanwijzen
+                <X className="h-3.5 w-3.5" />
               </button>
+            </div>
+          </div>
+        )}
 
+        {/* Bovenste rustige bedieningslaag */}
+        <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-3">
+          {/* Links: Sleek adreszoekbalk */}
+          <div className="pointer-events-auto relative z-30 w-full max-w-[380px]">
+            <AddressSearch onSelectLocation={handleSelectLocation} />
+          </div>
+
+          {/* Rechts: Geünificeerde 2-actie control pill + optioneel selectiepaneel */}
+          <div className="flex flex-col items-end gap-2.5">
+            <div
+              role="group"
+              aria-label="Kaartbediening"
+              className="pointer-events-auto flex items-center rounded-xl border border-slate-200/80 bg-white/95 p-1 shadow-[0_4px_20px_rgba(15,23,42,0.08)] backdrop-blur-md"
+            >
               <button
                 type="button"
                 id="tool-mode-box"
                 onClick={() =>
                   setInteractionMode((m) => (m === "box" ? "click" : "box"))
                 }
+                aria-pressed={interactionMode === "box"}
+                title="Sleep een kader om meerdere percelen tegelijk te selecteren"
                 className={cn(
                   "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all cursor-pointer",
                   interactionMode === "box"
-                    ? "bg-blue-600 text-white shadow-2xs"
-                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                    ? "bg-slate-900 text-white"
+                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-950"
                 )}
               >
-                <BoxSelect className="h-3.5 w-3.5" />
-                Selecteer straat
+                <BoxSelect className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>Blokselectie</span>
               </button>
-            </div>
 
-            <div
-              role="group"
-              aria-label="Achtergrondkaart"
-              className="flex items-center rounded-xl border border-slate-200/90 bg-white/95 p-1 shadow-[0_8px_24px_rgba(15,23,42,0.1)] backdrop-blur-md"
-            >
-              <button
-                type="button"
-                id="basemap-brt"
-                onClick={() => setBasemapMode("brt")}
-                className={cn(
-                  "flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all cursor-pointer",
-                  basemapMode === "brt"
-                    ? "bg-slate-100 text-slate-950"
-                    : "text-slate-500 hover:text-slate-800"
-                )}
-              >
-                <MapIcon className="h-3.5 w-3.5" />
-                Kaart
-              </button>
+              <div className="mx-1 h-4 w-px bg-slate-200/80" />
 
               <button
                 type="button"
                 id="basemap-luchtfoto"
-                onClick={() => setBasemapMode("luchtfoto")}
+                onClick={() =>
+                  setBasemapMode((m) => (m === "luchtfoto" ? "brt" : "luchtfoto"))
+                }
+                aria-pressed={basemapMode === "luchtfoto"}
+                title="Wissel tussen kaart en luchtfoto"
                 className={cn(
-                  "flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all cursor-pointer",
+                  "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all cursor-pointer",
                   basemapMode === "luchtfoto"
-                    ? "bg-slate-100 text-slate-950"
-                    : "text-slate-500 hover:text-slate-800"
+                    ? "bg-slate-900 text-white"
+                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-950"
                 )}
               >
-                <Satellite className="h-3.5 w-3.5" />
-                Luchtfoto
+                <Satellite className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>Luchtfoto</span>
               </button>
             </div>
-          </div>
 
-          {/* Rechts: Zwevend selectiepaneel */}
-          <SelectionPanel
-            selectedParcels={selectedParcels}
-            followedIds={followedIds}
-            portfolioByCode={portfolioByCode}
-            activeLookup={activeLookup}
-            lastSelectionMetric={lastSelectionMetric}
-            creditsBalance={account?.creditsBalance}
-            isFollowPending={
-              followMutation.isPending || unfollowMutation.isPending
-            }
-            isUnlockPending={bulkUnlockMutation.isPending}
-            actionFeedback={actionFeedback}
-            onRemoveParcel={handleRemoveParcel}
-            onClearAll={handleClearAll}
-            onFlyToParcel={handleFlyToParcel}
-            onToggleFollowAll={handleToggleFollowAll}
-            onToggleFollowSingle={handleToggleFollowSingle}
-            onBulkUnlockSelected={handleBulkUnlockSelected}
-            onDismissLookup={() => setActiveLookup(null)}
-            onDismissFeedback={() => setActionFeedback(null)}
-          />
+            <SelectionPanel
+              selectedParcels={selectedParcels}
+              followedIds={followedIds}
+              portfolioByCode={portfolioByCode}
+              activeLookup={activeLookup}
+              creditsBalance={account?.creditsBalance}
+              isFollowPending={
+                followMutation.isPending || unfollowMutation.isPending
+              }
+              isUnlockPending={bulkUnlockMutation.isPending}
+              actionFeedback={actionFeedback}
+              onRemoveParcel={handleRemoveParcel}
+              onClearAll={handleClearAll}
+              onFlyToParcel={handleFlyToParcel}
+              onToggleFollowAll={handleToggleFollowAll}
+              onToggleFollowSingle={handleToggleFollowSingle}
+              onBulkUnlockSelected={handleBulkUnlockSelected}
+              onDismissLookup={() => setActiveLookup(null)}
+              onDismissFeedback={() => setActionFeedback(null)}
+            />
+          </div>
         </div>
       </div>
 
-      {/* Juridische onafhankelijkheids-disclaimer & AVG-balk */}
-      <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white px-4 py-1.5 text-[11px] text-slate-500 sm:px-6">
-        <div className="flex items-center gap-1.5">
-          <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-          <span>
-            KoopsomRadar is een onafhankelijke commerciële dienst en maakt geen
-            onderdeel uit van het Kadaster.
-          </span>
-        </div>
-        <span className="hidden text-slate-400 md:inline">
-          AVG-compliant · Geen opslag of weergave van eigenaarsnamen
+      {/* Rustige juridische onafhankelijkheids-disclaimer */}
+      <footer className="flex shrink-0 items-center justify-between gap-4 border-t border-slate-100 bg-white px-4 py-1.5 text-[11px] text-slate-400 sm:px-6">
+        <span>
+          KoopsomRadar is een onafhankelijke commerciële dienst en maakt geen
+          onderdeel uit van het Kadaster.
+        </span>
+        <span className="hidden md:inline">
+          AVG-compliant · Geen weergave van eigenaarsnamen
         </span>
       </footer>
     </div>

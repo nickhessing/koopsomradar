@@ -2,22 +2,22 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bell, FileText, LayoutGrid, Settings } from "lucide-react";
+import { Bell, FileText, Layers, Settings } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const SUBNAV_ITEMS = [
-  { href: "/dashboard", label: "Portefeuillekaart", icon: LayoutGrid },
-  { href: "/dashboard/meldingen", label: "Meldingen & Queue", icon: Bell },
-  { href: "/dashboard/facturen", label: "Facturen & Credits", icon: FileText },
-  { href: "/dashboard/instellingen", label: "Facturatieprofiel", icon: Settings },
+  { href: "/dashboard", label: "Portefeuille", icon: Layers },
+  { href: "/dashboard/meldingen", label: "Meldingen", icon: Bell },
+  { href: "/dashboard/facturen", label: "Facturen", icon: FileText },
+  { href: "/dashboard/instellingen", label: "Instellingen", icon: Settings },
 ] as const;
 
 export function DashboardSubnav() {
   const pathname = usePathname();
 
   return (
-    <div className="border-b border-slate-200 bg-white">
-      <div className="mx-auto flex max-w-5xl items-center gap-1 overflow-x-auto px-4 py-2 sm:px-6">
+    <div className="border-b border-slate-200/75 bg-white">
+      <div className="mx-auto flex max-w-5xl items-center gap-6 overflow-x-auto px-4 sm:px-6">
         {SUBNAV_ITEMS.map(({ href, label, icon: Icon }) => {
           const active = pathname === href;
           return (
@@ -25,14 +25,23 @@ export function DashboardSubnav() {
               key={href}
               href={href}
               className={cn(
-                "inline-flex shrink-0 items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
+                "relative inline-flex shrink-0 items-center gap-1.5 py-3 text-[13px] font-medium transition-colors",
                 active
-                  ? "bg-slate-900 text-white"
-                  : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                  ? "text-slate-950"
+                  : "text-slate-500 hover:text-slate-800"
               )}
             >
-              <Icon className="h-3.5 w-3.5" />
+              <Icon
+                className={cn(
+                  "h-3.5 w-3.5",
+                  active ? "text-slate-900" : "text-slate-400"
+                )}
+                strokeWidth={1.8}
+              />
               {label}
+              {active && (
+                <span className="absolute right-0 bottom-0 left-0 h-[2px] rounded-full bg-slate-900" />
+              )}
             </Link>
           );
         })}

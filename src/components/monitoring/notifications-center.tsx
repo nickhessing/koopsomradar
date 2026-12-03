@@ -4,18 +4,12 @@ import * as React from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Activity,
-  Bell,
   BellRing,
   Check,
   CheckCheck,
-  Clock,
-  Layers,
   Loader2,
   Mail,
   Play,
-  ShieldCheck,
-  Zap,
 } from "lucide-react";
 import type {
   NotificationItem,
@@ -23,7 +17,6 @@ import type {
 } from "@/lib/monitoring/types";
 import { PORTFOLIO_QUERY_KEYS } from "@/hooks/use-portfolio";
 import { DashboardSubnav } from "@/components/dashboard/dashboard-subnav";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn, formatDutchDate } from "@/lib/utils";
 
@@ -90,7 +83,7 @@ export function NotificationsCenter() {
         error?: string;
       };
       if (!res.ok) {
-        throw new Error(json.error ?? "Fan-Out run mislukt");
+        throw new Error(json.error ?? "Controle mislukt");
       }
       return json;
     },
@@ -117,212 +110,136 @@ export function NotificationsCenter() {
     null;
 
   return (
-    <div className="min-h-[calc(100vh-3.5rem)] bg-slate-50/60">
+    <div className="min-h-[calc(100vh-3.5rem)] bg-[#fafafa]">
       <DashboardSubnav />
 
-      <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
-        <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+      <div className="mx-auto max-w-5xl px-4 py-10 sm:px-6">
+        <div className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div>
-            <Badge variant="blue" className="mb-2">
-              2-traps Fan-Out Queue · Upstash QStash + Resend Digest
-            </Badge>
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-              Mutatie-Monitoring & Digest Alerts
+            <h1 className="text-2xl font-semibold tracking-tight text-slate-950">
+              Meldingen
             </h1>
-            <p className="mt-1 text-sm text-slate-600">
-              Dagelijkse controle om 07:30 CET op{" "}
-              <code className="font-mono text-xs">actualiteitRechtensituatie</code>{" "}
-              in batches van 100 met max 10 requests/sec richting het Kadaster.
+            <p className="mt-1 text-sm text-slate-500">
+              Dagelijkse controle om 07:30 op nieuwe kadastrale mutaties in je
+              portefeuille.
             </p>
           </div>
 
-          <Link href="/dashboard">
-            <Button variant="outline" size="sm">
-              Naar Portefeuillekaart
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-500 select-none">
+              <input
+                type="checkbox"
+                checked={simulateMutation}
+                onChange={(e) => setSimulateMutation(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900"
+              />
+              Simuleer mutatie
+            </label>
+
+            <Button
+              type="button"
+              id="btn-run-fanout-test"
+              variant="primary"
+              size="sm"
+              disabled={triggerFanOutMutation.isPending}
+              onClick={() => triggerFanOutMutation.mutate()}
+              className="h-9 rounded-xl"
+            >
+              {triggerFanOutMutation.isPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3.5 w-3.5" strokeWidth={1.75} />
+              )}
+              Controle nu uitvoeren
             </Button>
-          </Link>
+          </div>
         </div>
 
-        {/* 2-Traps Fan-Out Queue Controlepaneel */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs">
-          <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <Activity className="h-4 w-4 text-blue-600" />
-                <h2 className="text-base font-semibold text-slate-900">
-                  Fan-Out Monitoring Pipeline
-                </h2>
-                <Badge
-                  variant={
-                    data?.queueConfig.qstashConfigured ? "emerald" : "default"
-                  }
-                >
-                  {data?.queueConfig.qstashConfigured
-                    ? "Upstash QStash Live"
-                    : "Lokale / Inline Fan-Out"}
-                </Badge>
-              </div>
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
-                <span className="inline-flex items-center gap-1">
-                  <Clock className="h-3.5 w-3.5 text-slate-400" />
-                  {data?.queueConfig.scheduleLabel ?? "Dagelijks om 07:30 CET"}
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <Layers className="h-3.5 w-3.5 text-slate-400" />
-                  Batches van {data?.queueConfig.batchSize ?? 100} unieke percelen
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <Zap className="h-3.5 w-3.5 text-slate-400" />
-                  Worker rate-limit: max {data?.queueConfig.rateLimitPerSec ?? 10}{" "}
-                  req/sec
-                </span>
-              </div>
+        {runError && (
+          <div className="mb-6 rounded-xl border border-red-200/80 bg-white px-4 py-3 text-xs text-red-700">
+            {runError}
+          </div>
+        )}
+
+        {activeRun && (
+          <div
+            id="fanout-run-summary"
+            className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-emerald-200/80 bg-white px-5 py-3.5 text-xs"
+          >
+            <div className="flex items-center gap-2 text-slate-800">
+              <Check className="h-4 w-4 text-emerald-600" strokeWidth={2} />
+              <span className="font-medium">
+                Laatste controle op {formatDutchDate(activeRun.startedAt)}
+              </span>
             </div>
-
-            <div className="flex flex-col items-start gap-2 sm:flex-row sm:items-center">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600 select-none">
-                <input
-                  type="checkbox"
-                  checked={simulateMutation}
-                  onChange={(e) => setSimulateMutation(e.target.checked)}
-                  className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
-                />
-                Simuleer nieuwe mutatie
-              </label>
-
-              <Button
-                type="button"
-                id="btn-run-fanout-test"
-                variant="primary"
-                size="sm"
-                disabled={triggerFanOutMutation.isPending}
-                onClick={() => triggerFanOutMutation.mutate()}
-              >
-                {triggerFanOutMutation.isPending ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Play className="h-3.5 w-3.5" />
-                )}
-                Start 07:30 mutatie-run
-              </Button>
+            <div className="flex flex-wrap items-center gap-4 text-slate-500 tabular-nums">
+              <span>
+                <strong className="font-mono text-slate-900">
+                  {activeRun.totalUniqueParcels}
+                </strong>{" "}
+                percelen
+              </span>
+              <span>
+                <strong className="font-mono text-amber-700">
+                  {activeRun.batchesProcessedInline.reduce(
+                    (acc, b) => acc + b.mutationsDetected,
+                    0
+                  )}
+                </strong>{" "}
+                mutaties
+              </span>
+              <span>
+                {activeRun.digestSummary
+                  ? activeRun.digestSummary.emailsSent > 0
+                    ? `${activeRun.digestSummary.emailsSent} mail verzonden`
+                    : "Overzichtsmail klaar"
+                  : "In wachtrij"}
+              </span>
             </div>
           </div>
+        )}
 
-          {runError && (
-            <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
-              {runError}
-            </div>
-          )}
-
-          {/* Live Run Telemetry */}
-          {activeRun && (
-            <div
-              id="fanout-run-summary"
-              className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-950">
-                  <Check className="h-4 w-4 text-emerald-600" />
-                  Run <code className="font-mono">{activeRun.runId}</code> afgerond (
-                  {activeRun.queueMode === "qstash"
-                    ? `${activeRun.batchesEnqueued} batch(es) in QStash geplaatst`
-                    : `${activeRun.batchesProcessedInline.length} batch(es) verwerkt`}
-                  )
-                </span>
-                <span className="text-[11px] text-emerald-800">
-                  {formatDutchDate(activeRun.startedAt)}
-                </span>
-              </div>
-
-              <div className="mt-3 grid gap-2.5 sm:grid-cols-4">
-                <div className="rounded-lg border border-emerald-200/70 bg-white px-3 py-2">
-                  <div className="text-[10px] font-medium text-slate-500 uppercase">
-                    Unieke percelen
-                  </div>
-                  <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900">
-                    {activeRun.totalUniqueParcels}
-                  </div>
-                </div>
-
-                <div className="rounded-lg border border-emerald-200/70 bg-white px-3 py-2">
-                  <div className="text-[10px] font-medium text-slate-500 uppercase">
-                    Mutaties gevonden
-                  </div>
-                  <div className="mt-0.5 font-mono text-sm font-semibold text-amber-700">
-                    {activeRun.batchesProcessedInline.reduce(
-                      (acc, b) => acc + b.mutationsDetected,
-                      0
-                    )}
-                  </div>
-                </div>
-
-                <div className="rounded-lg border border-emerald-200/70 bg-white px-3 py-2">
-                  <div className="text-[10px] font-medium text-slate-500 uppercase">
-                    Gem. snelheid
-                  </div>
-                  <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900">
-                    {activeRun.batchesProcessedInline[0]
-                      ? `${activeRun.batchesProcessedInline[0].effectiveRatePerSec} req/s`
-                      : "≤ 10 req/s"}
-                  </div>
-                </div>
-
-                <div className="rounded-lg border border-emerald-200/70 bg-white px-3 py-2">
-                  <div className="text-[10px] font-medium text-slate-500 uppercase">
-                    Digest verzamelmail
-                  </div>
-                  <div className="mt-0.5 font-mono text-xs font-semibold text-slate-900">
-                    {activeRun.digestSummary
-                      ? activeRun.digestSummary.emailsSent > 0
-                        ? `${activeRun.digestSummary.emailsSent} verzonden`
-                        : `${activeRun.digestSummary.usersWithMutations} gebundeld (preview)`
-                      : "Gepland in QStash"}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-        </section>
-
-        <div className="mt-6 grid gap-6 lg:grid-cols-2">
-          {/* In-app Notificaties */}
-          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
-            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
-              <div className="flex items-center gap-2">
-                <Bell className="h-4 w-4 text-amber-600" />
-                <h2 className="text-sm font-semibold text-slate-900">
-                  In-app meldingen ({data?.unreadCount ?? 0} ongelezen)
-                </h2>
-              </div>
+        <div className="grid gap-6 lg:grid-cols-2">
+          {/* In-app meldingen */}
+          <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white">
+            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Overzicht
+                {(data?.unreadCount ?? 0) > 0 && (
+                  <span className="ml-2 font-mono text-xs font-medium text-amber-600 tabular-nums">
+                    {data?.unreadCount} nieuw
+                  </span>
+                )}
+              </h2>
               {(data?.unreadCount ?? 0) > 0 && (
                 <button
                   type="button"
                   onClick={() => markReadMutation.mutate({ markAll: true })}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline cursor-pointer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 transition-colors hover:text-slate-900 cursor-pointer"
                 >
-                  <CheckCheck className="h-3.5 w-3.5" />
+                  <CheckCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
                   Alles gelezen
                 </button>
               )}
             </div>
 
             {isLoading ? (
-              <div className="flex items-center gap-2 px-5 py-10 text-xs text-slate-500">
-                <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
-                Meldingen laden...
+              <div className="flex items-center gap-2 px-5 py-12 text-xs text-slate-400">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Laden...
               </div>
             ) : notifications.length === 0 ? (
-              <div className="px-5 py-10 text-center text-xs text-slate-500">
+              <div className="px-6 py-14 text-center text-xs text-slate-500">
                 Geen mutatie-meldingen gevonden.
               </div>
             ) : (
-              <ul className="max-h-[460px] divide-y divide-slate-100 overflow-y-auto">
+              <ul className="max-h-[480px] divide-y divide-slate-100 overflow-y-auto">
                 {notifications.map((n) => (
                   <li
                     key={n.id}
                     className={cn(
-                      "px-5 py-3.5 transition-colors",
-                      !n.isRead && "bg-amber-50/45"
+                      "px-5 py-4 transition-colors",
+                      !n.isRead ? "bg-amber-50/35" : "hover:bg-slate-50/60"
                     )}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -330,10 +247,11 @@ export function NotificationsCenter() {
                         <BellRing
                           className={cn(
                             "h-3.5 w-3.5 shrink-0",
-                            n.isRead ? "text-slate-400" : "text-amber-600"
+                            n.isRead ? "text-slate-300" : "text-amber-500"
                           )}
+                          strokeWidth={1.75}
                         />
-                        <span className="text-xs font-semibold text-slate-900">
+                        <span className="text-[13px] font-medium text-slate-900">
                           {n.title}
                         </span>
                       </div>
@@ -343,20 +261,20 @@ export function NotificationsCenter() {
                           onClick={() =>
                             markReadMutation.mutate({ notificationId: n.id })
                           }
-                          className="shrink-0 text-[11px] font-medium text-blue-600 hover:underline cursor-pointer"
+                          className="shrink-0 text-[11px] font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
                         >
                           Gelezen
                         </button>
                       )}
                     </div>
-                    <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                    <p className="mt-1.5 pl-5.5 text-xs leading-relaxed text-slate-500">
                       {n.message}
                     </p>
-                    <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
+                    <div className="mt-2 flex items-center justify-between pl-5.5 text-[11px] text-slate-400">
                       <span>{formatDutchDate(n.createdAt)}</span>
                       <Link
                         href="/dashboard"
-                        className="font-medium text-blue-600 hover:underline"
+                        className="font-medium text-slate-700 hover:text-slate-950"
                       >
                         Bekijk op kaart →
                       </Link>
@@ -367,24 +285,15 @@ export function NotificationsCenter() {
             )}
           </section>
 
-          {/* Dagelijkse Verzamelmail (Digest) Voorbeeld */}
-          <section className="flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
-            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
-              <div className="flex items-center gap-2">
-                <Mail className="h-4 w-4 text-blue-600" />
-                <h2 className="text-sm font-semibold text-slate-900">
-                  Dagelijkse Digest Verzamelmail
-                </h2>
-              </div>
-              <Badge
-                variant={
-                  data?.queueConfig.resendConfigured ? "emerald" : "default"
-                }
-              >
-                {data?.queueConfig.resendConfigured
-                  ? "Resend Actief"
-                  : "Preview (Resend key nodig)"}
-              </Badge>
+          {/* Dagelijkse verzamelmail */}
+          <section className="flex flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white">
+            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Dagelijkse e-mailupdate
+              </h2>
+              <span className="text-xs text-slate-400">
+                {data?.queueConfig.resendConfigured ? "Actief" : "Voorbeeld"}
+              </span>
             </div>
 
             {digestHtml ? (
@@ -392,31 +301,30 @@ export function NotificationsCenter() {
                 title="Dagelijkse mutatie-digest e-mail voorbeeld"
                 srcDoc={digestHtml}
                 sandbox=""
-                className="h-[460px] w-full border-0 bg-white"
+                className="h-[480px] w-full border-0 bg-white"
               />
             ) : (
-              <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
-                <Mail className="mb-2.5 h-8 w-8 text-slate-300" />
+              <div className="flex flex-1 flex-col items-center justify-center px-6 py-14 text-center">
+                <Mail
+                  className="mb-2.5 h-7 w-7 text-slate-300"
+                  strokeWidth={1.5}
+                />
                 <p className="text-sm font-medium text-slate-800">
-                  Geen openstaande mutaties voor verzamelmail
+                  Geen openstaande updates
                 </p>
-                <p className="mt-1 text-xs text-slate-500">
-                  Zodra één of meer gevolgde percelen een gewijzigde
-                  rechtensituatie hebben, worden ze automatisch gebundeld in één
-                  overzichtelijke dagelijkse e-mail.
+                <p className="mt-1 max-w-xs text-xs leading-relaxed text-slate-500">
+                  Nieuwe mutaties in je portefeuille worden dagelijks gebundeld in
+                  één overzichtelijke e-mail.
                 </p>
               </div>
             )}
           </section>
         </div>
 
-        <footer className="mt-8 flex items-center gap-2 text-xs text-slate-500">
-          <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" />
-          <span>
-            KoopsomRadar is een onafhankelijke commerciële dienst en maakt geen
-            onderdeel uit van het Kadaster. Mutatie-alerts bevatten nooit namen van
-            natuurlijke personen of eigenaren (AVG).
-          </span>
+        <footer className="mt-10 text-xs text-slate-400">
+          KoopsomRadar is een onafhankelijke commerciële dienst en maakt geen
+          onderdeel uit van het Kadaster. Mutatie-meldingen bevatten nooit namen
+          van natuurlijke personen of eigenaren (AVG).
         </footer>
       </div>
     </div>
