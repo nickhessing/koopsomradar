@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Map as MapLibreMap } from "maplibre-gl";
+import { Map as MapLibreMap, setWorkerUrl } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
   AlertCircle,
@@ -136,6 +136,8 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
             abortController.signal
           );
           if (disposed) return;
+
+          setWorkerUrl("/maplibre-gl-worker.mjs");
 
           const map = new MapLibreMap({
             container,

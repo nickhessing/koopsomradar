@@ -195,7 +195,7 @@ export function KaartExplorer() {
         {/* Bovenste zwevende bedieningslaag */}
         <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-start justify-between gap-3">
           {/* Links: PDOK Locatieserver Zoekbalk + Snelle steden */}
-          <div className="pointer-events-auto flex w-full max-w-[420px] flex-col gap-2">
+          <div className="pointer-events-auto relative z-30 flex w-full max-w-[420px] flex-col gap-2">
             <AddressSearch onSelectLocation={handleSelectLocation} />
 
             {/* Compacte snelle spring-pills voor directe demo op kadastraal niveau */}

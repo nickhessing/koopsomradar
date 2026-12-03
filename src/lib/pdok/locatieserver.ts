@@ -5,8 +5,6 @@ import type {
   PdokSuggestResponse,
 } from "./types";
 
-const PDOK_BASE_URL = "https://api.pdok.nl/bzk/locatieserver/search/v3_1";
-
 /**
  * Eenvoudige in-memory LRU cache (client-side) om herhaalde requests bij
  * backspace/opnieuw typen direct in 0ms te serveren.
@@ -39,8 +37,9 @@ export function parseWktPoint(wkt?: string): [number, number] | null {
 }
 
 /**
- * Vraagt razendsnel adres-, perceel-, postcode- en wegsuggesties op bij de
- * gratis PDOK Locatieserver v3.1 met volledige AbortController-ondersteuning.
+ * Vraagt razendsnel adres-, perceel-, postcode- en wegsuggesties op via onze
+ * same-origin proxy naar de gratis PDOK Locatieserver v3.1 met volledige
+ * AbortController-ondersteuning en client-side LRU cache.
  */
 export async function fetchPdokSuggestions(
   query: string,
@@ -52,14 +51,9 @@ export async function fetchPdokSuggestions(
   const cached = suggestCache.get(normalized);
   if (cached) return cached;
 
-  const params = new URLSearchParams({
-    q: query.trim(),
-    rows: "8",
-    fq: "type:(adres OR perceel OR postcode OR weg OR woonplaats)",
-    bq: "type:adres^2.0 type:perceel^1.8 type:postcode^1.2",
-  });
+  const params = new URLSearchParams({ q: query.trim() });
 
-  const response = await fetch(`${PDOK_BASE_URL}/suggest?${params.toString()}`, {
+  const response = await fetch(`/api/pdok/suggest?${params.toString()}`, {
     method: "GET",
     signal,
     headers: { Accept: "application/json" },
@@ -87,7 +81,7 @@ export async function fetchPdokLookup(
   if (cached) return cached;
 
   const params = new URLSearchParams({ id });
-  const response = await fetch(`${PDOK_BASE_URL}/lookup?${params.toString()}`, {
+  const response = await fetch(`/api/pdok/lookup?${params.toString()}`, {
     method: "GET",
     signal,
     headers: { Accept: "application/json" },

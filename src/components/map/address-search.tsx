@@ -256,7 +256,7 @@ export function AddressSearch({ onSelectLocation }: AddressSearchProps) {
         <div
           id="pdok-suggest-listbox"
           role="listbox"
-          className="mt-1.5 overflow-hidden rounded-xl border border-slate-200/90 bg-white/98 shadow-[0_14px_40px_rgba(15,23,42,0.14)] backdrop-blur-md"
+          className="absolute inset-x-0 top-full z-50 mt-1.5 overflow-hidden rounded-xl border border-slate-200/90 bg-white/98 shadow-[0_14px_40px_rgba(15,23,42,0.16)] backdrop-blur-md"
         >
           {suggestError ? (
             <div className="px-3.5 py-3 text-xs text-red-600">
