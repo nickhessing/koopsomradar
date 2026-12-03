@@ -1,5 +1,6 @@
 import { Redis } from "@upstash/redis";
 import crypto from "crypto";
+import { getUpstashRedisConfig } from "@/lib/env";
 
 interface MemoryLockEntry {
   token: string;
@@ -36,11 +37,9 @@ function getUpstashClient(): Redis | null {
     return globalForRedis.upstashRedis;
   }
 
-  const url = process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
-
-  if (url && token && !url.includes("....")) {
-    globalForRedis.upstashRedis = new Redis({ url, token });
+  const cfg = getUpstashRedisConfig();
+  if (cfg.configured && cfg.url && cfg.token) {
+    globalForRedis.upstashRedis = new Redis({ url: cfg.url, token: cfg.token });
   } else {
     globalForRedis.upstashRedis = null;
   }

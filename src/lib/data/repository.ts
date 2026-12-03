@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import pLimit from "p-limit";
 import { prisma } from "@/lib/prisma";
+import { getRuntimeDatabaseUrl } from "@/lib/env";
 import { KadasterService } from "@/lib/kadaster/service";
 import { DEMO_USER_ID } from "@/lib/auth/session";
 import { lngLatToWebMercator, webMercatorToLngLat } from "@/lib/utils";
@@ -1200,28 +1201,57 @@ const prismaRepo = new PrismaPostGisRepository();
 const demoRepo = new InMemoryDemoRepository();
 
 let dbHealthCheckedAt = 0;
-let dbIsHealthy = false;
+let lastDbStatus:
+  | "unconfigured"
+  | "postgis_ready"
+  | "missing_tables_or_postgis"
+  | "unreachable" = "unconfigured";
 const DB_HEALTH_TTL_MS = 30_000;
 
-export async function getPortfolioRepository(): Promise<PortfolioRepository> {
-  const dbUrl = process.env.DATABASE_URL;
-  if (!dbUrl || dbUrl.includes("[PROJECT-REF]")) {
-    return demoRepo;
+export async function checkDatabaseHealth(force = false): Promise<{
+  status: "unconfigured" | "postgis_ready" | "missing_tables_or_postgis" | "unreachable";
+  postgisVersion: string | null;
+}> {
+  const dbUrl = getRuntimeDatabaseUrl();
+  if (!dbUrl) {
+    lastDbStatus = "unconfigured";
+    return { status: "unconfigured", postgisVersion: null };
   }
 
   const now = Date.now();
-  if (now - dbHealthCheckedAt < DB_HEALTH_TTL_MS) {
-    return dbIsHealthy ? prismaRepo : demoRepo;
+  if (!force && now - dbHealthCheckedAt < DB_HEALTH_TTL_MS && dbHealthCheckedAt > 0) {
+    return { status: lastDbStatus, postgisVersion: null };
   }
 
   try {
-    await prisma.$queryRaw`SELECT 1`;
-    dbIsHealthy = true;
+    const rows = await prisma.$queryRaw<
+      { parcels_table: string | null; postgis_ver: string | null }[]
+    >`
+      SELECT
+        to_regclass('public.parcels')::text AS parcels_table,
+        (SELECT extversion FROM pg_extension WHERE extname = 'postgis') AS postgis_ver
+    `;
+    const row = rows[0];
     dbHealthCheckedAt = now;
-    return prismaRepo;
+
+    if (row?.parcels_table && row?.postgis_ver) {
+      lastDbStatus = "postgis_ready";
+      return { status: "postgis_ready", postgisVersion: row.postgis_ver };
+    }
+
+    lastDbStatus = "missing_tables_or_postgis";
+    return {
+      status: "missing_tables_or_postgis",
+      postgisVersion: row?.postgis_ver ?? null,
+    };
   } catch {
-    dbIsHealthy = false;
     dbHealthCheckedAt = now;
-    return demoRepo;
+    lastDbStatus = "unreachable";
+    return { status: "unreachable", postgisVersion: null };
   }
+}
+
+export async function getPortfolioRepository(): Promise<PortfolioRepository> {
+  const health = await checkDatabaseHealth(false);
+  return health.status === "postgis_ready" ? prismaRepo : demoRepo;
 }
