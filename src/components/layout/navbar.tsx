@@ -45,7 +45,10 @@ export function Navbar() {
 
           <nav aria-label="Hoofdnavigatie" className="flex items-center gap-1">
             {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
-              const active = pathname === href;
+              const active =
+                href === "/dashboard"
+                  ? pathname.startsWith("/dashboard")
+                  : pathname === href;
               return (
                 <Link
                   key={href}

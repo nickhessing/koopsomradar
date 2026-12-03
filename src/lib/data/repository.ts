@@ -843,7 +843,7 @@ function createSeededDemoStore(): DemoStore {
   return { parcelsByCode, usersById };
 }
 
-function getDemoStore(): DemoStore {
+export function getDemoStore(): DemoStore {
   if (!globalForDemo.koopsomDemoStore) {
     globalForDemo.koopsomDemoStore = createSeededDemoStore();
   }

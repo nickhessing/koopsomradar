@@ -228,9 +228,21 @@ export function PortfolioDashboard() {
                 <h1 className="text-base font-semibold tracking-tight text-slate-900">
                   Mijn Omgeving
                 </h1>
-                <p className="text-xs text-slate-500">
-                  Portefeuillekaart & kadastrale mutatie-monitoring
-                </p>
+                <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-500">
+                  <Link
+                    href="/dashboard/facturen"
+                    className="font-medium text-blue-600 hover:underline"
+                  >
+                    Facturen
+                  </Link>
+                  <span className="text-slate-300">·</span>
+                  <Link
+                    href="/dashboard/instellingen"
+                    className="font-medium text-blue-600 hover:underline"
+                  >
+                    Instellingen
+                  </Link>
+                </div>
               </div>
               <div className="flex items-center gap-1.5">
                 <Button

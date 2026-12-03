@@ -70,3 +70,40 @@ export function getUpstashRedisConfig() {
     configured: Boolean(url && token),
   };
 }
+
+export function getAppUrl(fallbackOrigin?: string): string {
+  const envUrl = cleanEnv(process.env.NEXT_PUBLIC_APP_URL);
+  if (envUrl) return envUrl.replace(/\/$/, "");
+  if (process.env.VERCEL_URL) {
+    return `https://${process.env.VERCEL_URL.replace(/^https?:\/\//, "").replace(/\/$/, "")}`;
+  }
+  return (fallbackOrigin ?? "http://localhost:3000").replace(/\/$/, "");
+}
+
+export function getMollieConfig() {
+  const apiKey = cleanEnv(process.env.MOLLIE_API_KEY);
+  const isValidKey = Boolean(
+    apiKey && (apiKey.startsWith("test_") || apiKey.startsWith("live_")) && apiKey.length > 10
+  );
+  return {
+    apiKey: isValidKey ? apiKey : undefined,
+    webhookUrl: cleanEnv(process.env.MOLLIE_WEBHOOK_URL),
+    mode: isValidKey
+      ? apiKey!.startsWith("live_")
+        ? ("live" as const)
+        : ("test" as const)
+      : ("demo" as const),
+  };
+}
+
+export function getResendConfig() {
+  const apiKey = cleanEnv(process.env.RESEND_API_KEY);
+  const isValidKey = Boolean(apiKey && apiKey.startsWith("re_") && apiKey.length > 8);
+  return {
+    apiKey: isValidKey ? apiKey : undefined,
+    fromEmail:
+      cleanEnv(process.env.RESEND_FROM_EMAIL) ??
+      "KoopsomRadar <facturen@koopsomradar.nl>",
+    configured: isValidKey,
+  };
+}
