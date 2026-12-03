@@ -24,11 +24,7 @@ import {
 } from "@/components/map/cadastral-map";
 import { DashboardSubnav } from "@/components/dashboard/dashboard-subnav";
 import { AreaParcelsList } from "@/components/areas/area-parcels-list";
-import type {
-  BasemapMode,
-  MapAreaOverlayItem,
-  PriceColorMetric,
-} from "@/lib/pdok/map-config";
+import type { MapAreaOverlayItem } from "@/lib/pdok/map-config";
 import type { PortfolioParcelItem, ViewportBBox3857 } from "@/lib/data/types";
 import {
   AREA_LEVEL_META,
@@ -68,6 +64,7 @@ import {
   formatEuroPerM2,
   lngLatToWebMercator,
 } from "@/lib/utils";
+import { useMapPreferences } from "@/lib/map-preferences";
 
 type FilterTab = "all" | "areas" | "mutations" | "unlocked" | "locked";
 type MobileView = "list" | "map";
@@ -92,9 +89,8 @@ export function PortfolioDashboard() {
   const mapRef = React.useRef<CadastralMapHandle>(null);
 
   const [mobileView, setMobileView] = React.useState<MobileView>("list");
-  const [basemapMode, setBasemapMode] = React.useState<BasemapMode>("brt");
-  const [colorMetric, setColorMetric] =
-    React.useState<PriceColorMetric>("koopsom");
+  const { basemapMode, colorMetric, setBasemapMode, setColorMetric } =
+    useMapPreferences();
   const [viewportBBox, setViewportBBox] = React.useState<ViewportBBox3857 | null>(
     null
   );

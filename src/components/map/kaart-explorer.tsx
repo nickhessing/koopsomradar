@@ -8,10 +8,8 @@ import { CadastralMap, type CadastralMapHandle } from "./cadastral-map";
 import { SelectionPanel } from "./selection-panel";
 import { FeedbackBanner, LegalFooter } from "@/components/ui";
 import type {
-  BasemapMode,
   InteractionMode,
   MapAreaOverlayItem,
-  PriceColorMetric,
 } from "@/lib/pdok/map-config";
 import type { PdokLookupDoc, SelectedParcel } from "@/lib/pdok/types";
 import type { PortfolioParcelItem } from "@/lib/data/types";
@@ -34,13 +32,13 @@ import {
   useUnfollowParcelsMutation,
 } from "@/hooks/use-portfolio";
 import { cn, lngLatToWebMercator } from "@/lib/utils";
+import { useMapPreferences } from "@/lib/map-preferences";
 
 export function KaartExplorer() {
   const mapRef = React.useRef<CadastralMapHandle>(null);
 
-  const [basemapMode, setBasemapMode] = React.useState<BasemapMode>("brt");
-  const [colorMetric, setColorMetric] =
-    React.useState<PriceColorMetric>("koopsom");
+  const { basemapMode, colorMetric, setBasemapMode, setColorMetric } =
+    useMapPreferences();
   const [interactionMode, setInteractionMode] =
     React.useState<InteractionMode>("click");
   const [selectedMap, setSelectedMap] = React.useState<Map<string, SelectedParcel>>(

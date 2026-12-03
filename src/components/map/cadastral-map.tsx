@@ -52,6 +52,7 @@ import {
   formatEuroPerM2,
   lngLatToWebMercator,
 } from "@/lib/utils";
+import { loadSavedMapView, saveMapView } from "@/lib/map-preferences";
 
 export interface CadastralMapHandle {
   flyTo: (center: [number, number], zoom?: number) => void;
@@ -409,11 +410,14 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
 
           setWorkerUrl("/maplibre-gl-worker.mjs");
 
+          const savedView = loadSavedMapView();
+          setZoom(savedView.zoom);
+
           const map = new MapLibreMap({
             container,
             style: initialStyle,
-            center: DEFAULT_MAP_VIEW.center,
-            zoom: DEFAULT_MAP_VIEW.zoom,
+            center: savedView.center,
+            zoom: savedView.zoom,
             minZoom: DEFAULT_MAP_VIEW.minZoom,
             maxZoom: DEFAULT_MAP_VIEW.maxZoom,
             boxZoom: false,
@@ -424,6 +428,11 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
           mapInstance = map;
           mapRef.current = map;
           appliedBasemapRef.current = initialMode;
+
+          const persistCurrentView = () => {
+            const c = map.getCenter();
+            saveMapView({ center: [c.lng, c.lat], zoom: map.getZoom() });
+          };
 
           const syncViewportBounds = () => {
             if (disposed || mapRef.current !== map) return;
@@ -465,6 +474,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
           });
 
           map.on("moveend", () => {
+            persistCurrentView();
             syncViewportBounds();
             emitViewportDebounced(map, false);
           });
@@ -710,13 +720,24 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
         }
       };
 
+      const handlePageHide = () => {
+        if (mapInstance) {
+          const c = mapInstance.getCenter();
+          saveMapView({ center: [c.lng, c.lat], zoom: mapInstance.getZoom() });
+        }
+      };
+      window.addEventListener("pagehide", handlePageHide);
+
       void initMap();
 
       return () => {
         disposed = true;
+        window.removeEventListener("pagehide", handlePageHide);
         if (viewportTimer !== null) window.clearTimeout(viewportTimer);
         abortController.abort();
         if (mapInstance) {
+          const c = mapInstance.getCenter();
+          saveMapView({ center: [c.lng, c.lat], zoom: mapInstance.getZoom() });
           mapInstance.remove();
           if (mapRef.current === mapInstance) {
             mapRef.current = null;
