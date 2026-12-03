@@ -1,51 +1,74 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import {
+  AlertTriangle,
   Bell,
   BellRing,
   Check,
   ChevronRight,
   Crosshair,
   Layers,
+  Loader2,
   Lock,
+  LockOpen,
   MapPin,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 import type { PdokLookupDoc, SelectedParcel } from "@/lib/pdok/types";
-import { cn, formatAreaM2 } from "@/lib/utils";
+import type { PortfolioParcelItem } from "@/lib/data/types";
+import {
+  cn,
+  formatAreaM2,
+  formatDutchDate,
+  formatEuroFromCents,
+} from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 
 interface SelectionPanelProps {
   selectedParcels: SelectedParcel[];
   followedIds: Set<string>;
+  portfolioByCode: Record<string, PortfolioParcelItem>;
   activeLookup: PdokLookupDoc | null;
   lastSelectionMetric: { count: number; durationMs: number; mode: "click" | "box" } | null;
+  creditsBalance?: number;
+  isFollowPending?: boolean;
+  isUnlockPending?: boolean;
+  actionFeedback?: { type: "success" | "error"; message: string } | null;
   onRemoveParcel: (kadastraleAanduiding: string) => void;
   onClearAll: () => void;
   onFlyToParcel: (parcel: SelectedParcel) => void;
-  onToggleFollowAllOptimistic: () => void;
-  onToggleFollowSingleOptimistic: (kadastraleAanduiding: string) => void;
+  onToggleFollowAll: () => void;
+  onToggleFollowSingle: (parcel: SelectedParcel) => void;
+  onBulkUnlockSelected: () => void;
   onDismissLookup: () => void;
+  onDismissFeedback: () => void;
 }
 
 export function SelectionPanel({
   selectedParcels,
   followedIds,
+  portfolioByCode,
   activeLookup,
   lastSelectionMetric,
+  creditsBalance,
+  isFollowPending = false,
+  isUnlockPending = false,
+  actionFeedback,
   onRemoveParcel,
   onClearAll,
   onFlyToParcel,
-  onToggleFollowAllOptimistic,
-  onToggleFollowSingleOptimistic,
+  onToggleFollowAll,
+  onToggleFollowSingle,
+  onBulkUnlockSelected,
   onDismissLookup,
+  onDismissFeedback,
 }: SelectionPanelProps) {
   const [isCollapsed, setIsCollapsed] = React.useState(false);
-  const [showPhase2Notice, setShowPhase2Notice] = React.useState(false);
 
   const totalAreaM2 = React.useMemo(
     () =>
@@ -59,6 +82,15 @@ export function SelectionPanel({
   const allSelectedFollowed =
     selectedParcels.length > 0 &&
     selectedParcels.every((p) => followedIds.has(p.kadastraleAanduiding));
+
+  const creditsRequired = React.useMemo(() => {
+    return selectedParcels.reduce((acc, p) => {
+      const info = portfolioByCode[p.kadastraleAanduiding];
+      const alreadyUnlocked =
+        info?.unlockedKoopsomCents != null && !info.hasUnreadMutation;
+      return acc + (alreadyUnlocked ? 0 : 1);
+    }, 0);
+  }, [selectedParcels, portfolioByCode]);
 
   if (isCollapsed) {
     return (
@@ -81,7 +113,7 @@ export function SelectionPanel({
   return (
     <aside
       aria-label="Geselecteerde percelen"
-      className="pointer-events-auto flex max-h-[calc(100vh-11rem)] w-[352px] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white/95 shadow-[0_14px_40px_rgba(15,23,42,0.12)] backdrop-blur-md"
+      className="pointer-events-auto flex max-h-[calc(100vh-11rem)] w-[364px] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white/95 shadow-[0_14px_40px_rgba(15,23,42,0.12)] backdrop-blur-md"
     >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
@@ -98,7 +130,7 @@ export function SelectionPanel({
                 ? "Klik of sleep over percelen op de kaart"
                 : `${selectedParcels.length} ${
                     selectedParcels.length === 1 ? "perceel" : "percelen"
-                  } · ${formatAreaM2(totalAreaM2)}`}
+                  }${totalAreaM2 > 0 ? ` · ${formatAreaM2(totalAreaM2)}` : ""}`}
             </p>
           </div>
         </div>
@@ -183,10 +215,38 @@ export function SelectionPanel({
         </div>
       )}
 
+      {/* Feedback banner (bulk unlock / follow resultaat of fout) */}
+      {actionFeedback && (
+        <div
+          className={cn(
+            "flex items-start justify-between gap-2 border-b px-3.5 py-2 text-[11px]",
+            actionFeedback.type === "success"
+              ? "border-emerald-200 bg-emerald-50/90 text-emerald-900"
+              : "border-red-200 bg-red-50/90 text-red-800"
+          )}
+        >
+          <div className="flex items-start gap-1.5 leading-snug">
+            {actionFeedback.type === "error" ? (
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
+            ) : (
+              <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+            )}
+            <span>{actionFeedback.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={onDismissFeedback}
+            className="rounded p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+
       {/* Lijst met geselecteerde percelen */}
       <div className="flex-1 overflow-y-auto px-3 py-2.5">
         {selectedParcels.length === 0 ? (
-          <div className="flex flex-col items-center justify-center px-3 py-8 text-center">
+          <div className="flex flex-col items-center justify-center px-3 py-7 text-center">
             <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-400">
               <Crosshair className="h-5 w-5" />
             </div>
@@ -200,19 +260,34 @@ export function SelectionPanel({
               </strong>{" "}
               om direct een hele straat of huizenblok te selecteren.
             </p>
+            <Link
+              href="/dashboard"
+              className="mt-3 text-xs font-medium text-blue-600 hover:underline"
+            >
+              Bekijk gevolgde percelen in Mijn Omgeving →
+            </Link>
           </div>
         ) : (
           <ul className="space-y-1.5">
             {selectedParcels.map((parcel) => {
               const isFollowed = followedIds.has(parcel.kadastraleAanduiding);
+              const portfolioEntry = portfolioByCode[parcel.kadastraleAanduiding];
+              const unlockedCents = portfolioEntry?.unlockedKoopsomCents ?? null;
+              const unlockedDate = portfolioEntry?.unlockedTransactiedatum ?? null;
+              const hasMutation = portfolioEntry?.hasUnreadMutation ?? false;
+
               return (
                 <li
                   key={parcel.kadastraleAanduiding}
                   className={cn(
                     "group flex items-start justify-between gap-2 rounded-xl border px-3 py-2.5 transition-all",
-                    isFollowed
-                      ? "border-blue-200 bg-blue-50/45"
-                      : "border-slate-200/80 bg-white hover:border-slate-300"
+                    hasMutation
+                      ? "border-amber-300 bg-amber-50/60"
+                      : unlockedCents != null
+                        ? "border-emerald-200 bg-emerald-50/45"
+                        : isFollowed
+                          ? "border-blue-200 bg-blue-50/45"
+                          : "border-slate-200/80 bg-white hover:border-slate-300"
                   )}
                 >
                   <button
@@ -220,7 +295,7 @@ export function SelectionPanel({
                     onClick={() => onFlyToParcel(parcel)}
                     className="min-w-0 flex-1 text-left cursor-pointer"
                   >
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-mono text-xs font-semibold tracking-tight text-slate-900">
                         {parcel.kadastraleAanduiding}
                       </span>
@@ -230,7 +305,26 @@ export function SelectionPanel({
                           Gevolgd
                         </span>
                       )}
+                      {hasMutation && (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                          Mutatie
+                        </span>
+                      )}
                     </div>
+
+                    {unlockedCents != null && (
+                      <div className="mt-1.5 flex items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-2 py-0.5 font-mono text-xs font-semibold text-white">
+                          <LockOpen className="h-3 w-3" />
+                          {formatEuroFromCents(unlockedCents)}
+                        </span>
+                        {unlockedDate && (
+                          <span className="text-[11px] text-emerald-900/80">
+                            {formatDutchDate(unlockedDate)}
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
                       <span>{parcel.kadastraleGemeente ?? "Kadastraal perceel"}</span>
@@ -244,9 +338,9 @@ export function SelectionPanel({
                       ) : null}
                     </div>
 
-                    {parcel.bagAdres && (
+                    {(parcel.bagAdres || portfolioEntry?.bagAdres) && (
                       <p className="mt-0.5 truncate text-[11px] text-slate-500">
-                        {parcel.bagAdres}
+                        {parcel.bagAdres ?? portfolioEntry?.bagAdres}
                       </p>
                     )}
                   </button>
@@ -254,9 +348,7 @@ export function SelectionPanel({
                   <div className="flex shrink-0 items-center gap-1 pt-0.5">
                     <button
                       type="button"
-                      onClick={() =>
-                        onToggleFollowSingleOptimistic(parcel.kadastraleAanduiding)
-                      }
+                      onClick={() => onToggleFollowSingle(parcel)}
                       title={isFollowed ? "Stoppen met volgen" : "Volg dit perceel"}
                       className={cn(
                         "flex h-7 w-7 items-center justify-center rounded-lg transition-colors cursor-pointer",
@@ -287,47 +379,61 @@ export function SelectionPanel({
         )}
       </div>
 
-      {/* Actiebalk (Optimistic UI + Fase 2 Bulk Unlock hook) */}
+      {/* Actiebalk: Optimistic UI Volgen + ACID Bulk Unlock */}
       {selectedParcels.length > 0 && (
         <div className="space-y-2 border-t border-slate-100 bg-slate-50/70 p-3">
           <div className="grid grid-cols-2 gap-2">
             <Button
               type="button"
+              id="btn-follow-selection"
               variant={allSelectedFollowed ? "secondary" : "primary"}
               size="sm"
-              onClick={onToggleFollowAllOptimistic}
+              disabled={isFollowPending}
+              onClick={onToggleFollowAll}
               className="w-full"
             >
-              {allSelectedFollowed ? (
-                <>
-                  <Check className="h-3.5 w-3.5" />
-                  Gevolgd ({selectedParcels.length})
-                </>
+              {isFollowPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : allSelectedFollowed ? (
+                <Check className="h-3.5 w-3.5" />
               ) : (
-                <>
-                  <Bell className="h-3.5 w-3.5" />
-                  Volg selectie
-                </>
+                <Bell className="h-3.5 w-3.5" />
               )}
+              {allSelectedFollowed
+                ? `Gevolgd (${selectedParcels.length})`
+                : "Volg selectie"}
             </Button>
 
             <Button
               type="button"
+              id="btn-unlock-bulk"
               variant="emerald"
               size="sm"
-              onClick={() => setShowPhase2Notice((v) => !v)}
+              disabled={isUnlockPending || creditsRequired === 0}
+              onClick={onBulkUnlockSelected}
               className="w-full"
             >
-              <Lock className="h-3.5 w-3.5" />
-              Koopsom ({selectedParcels.length} cr)
+              {isUnlockPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : creditsRequired === 0 ? (
+                <LockOpen className="h-3.5 w-3.5" />
+              ) : (
+                <Lock className="h-3.5 w-3.5" />
+              )}
+              {creditsRequired === 0
+                ? "Al ontgrendeld"
+                : `Koopsom (${creditsRequired} cr)`}
             </Button>
           </div>
 
-          {showPhase2Notice && (
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50/90 px-2.5 py-2 text-[11px] leading-snug text-emerald-900">
-              Bulk koopsom-ontgrendeling via{" "}
-              <code className="font-mono text-[10px]">POST /api/parcels/unlock-bulk</code>{" "}
-              en Kadaster API + Redis lock worden aangesloten in <strong>Fase 2</strong>.
+          {creditsBalance !== undefined && creditsRequired > creditsBalance && (
+            <div className="flex items-center justify-between rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
+              <span>
+                Saldo ({creditsBalance} cr) te laag voor {creditsRequired} percelen.
+              </span>
+              <Link href="/prijzen" className="font-semibold underline">
+                Opwaarderen
+              </Link>
             </div>
           )}
         </div>

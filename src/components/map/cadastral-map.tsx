@@ -5,6 +5,7 @@ import { Map as MapLibreMap, setWorkerUrl } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
   AlertCircle,
+  BellRing,
   Loader2,
   LocateFixed,
   Minus,
@@ -16,15 +17,24 @@ import {
   BRK_SOURCE_ID,
   DEFAULT_MAP_VIEW,
   MIN_PARCEL_INTERACTION_ZOOM,
+  PRICE_COLOR_STOPS,
   ensureBrkCadastralLayers,
   loadBasemapStyle,
   parseBrkParcelFeature,
   syncParcelSelectionLayers,
   type BasemapMode,
   type InteractionMode,
+  type ParcelLayerVisualState,
 } from "@/lib/pdok/map-config";
 import type { SelectedParcel } from "@/lib/pdok/types";
-import { cn, formatAreaM2 } from "@/lib/utils";
+import type { PortfolioParcelItem, ViewportBBox3857 } from "@/lib/data/types";
+import {
+  cn,
+  formatAreaM2,
+  formatDutchDate,
+  formatEuroFromCents,
+  lngLatToWebMercator,
+} from "@/lib/utils";
 
 export interface CadastralMapHandle {
   flyTo: (center: [number, number], zoom?: number) => void;
@@ -36,8 +46,18 @@ interface CadastralMapProps {
   interactionMode: InteractionMode;
   selectedIds: string[];
   followedIds: string[];
-  onToggleParcel: (parcel: SelectedParcel, durationMs: number) => void;
-  onSelectParcelsBatch: (parcels: SelectedParcel[], durationMs: number) => void;
+  /** Map van kadastraleAanduiding -> koopsom in EURO's (voor GPU-groenschaal) */
+  unlockedPriceMap?: Record<string, number>;
+  /** Percelen met `has_unread_mutation = true` (voor pulse-animatie + 1-klik koop) */
+  mutationParcels?: Record<string, PortfolioParcelItem>;
+  /** Opzoekkaart van portefeuille-percelen (voor koopsom-weergave bij hover) */
+  portfolioLookup?: Record<string, PortfolioParcelItem>;
+  /** Toon kaartlegenda (blauw / groenschaal / mutatie-pulse) */
+  showLegend?: boolean;
+  onToggleParcel?: (parcel: SelectedParcel, durationMs: number) => void;
+  onSelectParcelsBatch?: (parcels: SelectedParcel[], durationMs: number) => void;
+  onOneClickUnlockMutation?: (parcel: PortfolioParcelItem) => void;
+  onViewportChange?: (bbox: ViewportBBox3857) => void;
 }
 
 interface MarqueeRect {
@@ -51,6 +71,24 @@ interface HoveredInfo {
   kadastraleAanduiding: string;
   gemeente?: string;
   oppervlakte?: number;
+  unlockedKoopsomCents?: number | null;
+  unlockedTransactiedatum?: string | null;
+  mutationParcel?: PortfolioParcelItem;
+}
+
+const EMPTY_PRICE_MAP: Record<string, number> = {};
+const EMPTY_PARCEL_RECORD: Record<string, PortfolioParcelItem> = {};
+
+function extractViewportBBox3857(map: MapLibreMap): ViewportBBox3857 {
+  const bounds = map.getBounds();
+  const sw = lngLatToWebMercator(bounds.getWest(), bounds.getSouth());
+  const ne = lngLatToWebMercator(bounds.getEast(), bounds.getNorth());
+  return {
+    minX: Math.min(sw.x, ne.x),
+    minY: Math.min(sw.y, ne.y),
+    maxX: Math.max(sw.x, ne.x),
+    maxY: Math.max(sw.y, ne.y),
+  };
 }
 
 export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapProps>(
@@ -60,8 +98,14 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       interactionMode,
       selectedIds,
       followedIds,
+      unlockedPriceMap = EMPTY_PRICE_MAP,
+      mutationParcels = EMPTY_PARCEL_RECORD,
+      portfolioLookup = EMPTY_PARCEL_RECORD,
+      showLegend = false,
       onToggleParcel,
       onSelectParcelsBatch,
+      onOneClickUnlockMutation,
+      onViewportChange,
     },
     ref
   ) {
@@ -70,20 +114,41 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     const appliedBasemapRef = React.useRef<BasemapMode | null>(null);
     const hoveredFeatureIdRef = React.useRef<string | number | null>(null);
 
-    // Refs voor up-to-date callbacks & state in MapLibre event listeners zonder re-init
-    const selectedIdsRef = React.useRef<string[]>(selectedIds);
-    const followedIdsRef = React.useRef<string[]>(followedIds);
+    const mutationIds = React.useMemo(
+      () => Object.keys(mutationParcels),
+      [mutationParcels]
+    );
+
+    const visualState = React.useMemo<ParcelLayerVisualState>(
+      () => ({
+        selectedIds,
+        followedIds,
+        unlockedPriceMap,
+        mutationIds,
+      }),
+      [selectedIds, followedIds, unlockedPriceMap, mutationIds]
+    );
+
+    // Refs voor stabiele MapLibre callbacks zonder re-init
+    const visualStateRef = React.useRef<ParcelLayerVisualState>(visualState);
     const interactionModeRef = React.useRef<InteractionMode>(interactionMode);
     const basemapModeRef = React.useRef<BasemapMode>(basemapMode);
+    const mutationParcelsRef = React.useRef(mutationParcels);
+    const portfolioLookupRef = React.useRef(portfolioLookup);
     const onToggleParcelRef = React.useRef(onToggleParcel);
     const onSelectParcelsBatchRef = React.useRef(onSelectParcelsBatch);
+    const onOneClickUnlockMutationRef = React.useRef(onOneClickUnlockMutation);
+    const onViewportChangeRef = React.useRef(onViewportChange);
 
-    selectedIdsRef.current = selectedIds;
-    followedIdsRef.current = followedIds;
+    visualStateRef.current = visualState;
     interactionModeRef.current = interactionMode;
     basemapModeRef.current = basemapMode;
+    mutationParcelsRef.current = mutationParcels;
+    portfolioLookupRef.current = portfolioLookup;
     onToggleParcelRef.current = onToggleParcel;
     onSelectParcelsBatchRef.current = onSelectParcelsBatch;
+    onOneClickUnlockMutationRef.current = onOneClickUnlockMutation;
+    onViewportChangeRef.current = onViewportChange;
 
     const [zoom, setZoom] = React.useState<number>(DEFAULT_MAP_VIEW.zoom);
     const [isStyleLoading, setIsStyleLoading] = React.useState<boolean>(true);
@@ -91,7 +156,6 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     const [hoveredInfo, setHoveredInfo] = React.useState<HoveredInfo | null>(null);
     const [marquee, setMarquee] = React.useState<MarqueeRect | null>(null);
 
-    // Box-select pointer tracking refs
     const boxStartRef = React.useRef<{ x: number; y: number } | null>(null);
     const suppressNextClickRef = React.useRef<boolean>(false);
 
@@ -101,7 +165,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
         if (!map) return;
         map.flyTo({
           center,
-          zoom: Math.max(targetZoom, MIN_PARCEL_INTERACTION_ZOOM + 1),
+          zoom: Math.max(targetZoom, MIN_PARCEL_INTERACTION_ZOOM + 0.4),
           speed: 1.5,
           curve: 1.3,
           essential: true,
@@ -111,7 +175,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
         const map = mapRef.current;
         if (!map) return;
         map.easeTo({
-          zoom: 17.2,
+          zoom: 17.4,
           duration: 550,
           essential: true,
         });
@@ -125,15 +189,31 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
 
       const abortController = new AbortController();
       let mapInstance: MapLibreMap | null = null;
+      let viewportTimer: number | null = null;
       let disposed = false;
+
+      const emitViewportDebounced = (map: MapLibreMap, immediate = false) => {
+        if (!onViewportChangeRef.current) return;
+        if (viewportTimer !== null) window.clearTimeout(viewportTimer);
+        if (immediate) {
+          onViewportChangeRef.current(extractViewportBBox3857(map));
+          return;
+        }
+        viewportTimer = window.setTimeout(() => {
+          if (!disposed && mapRef.current === map) {
+            onViewportChangeRef.current?.(extractViewportBBox3857(map));
+          }
+        }, 160);
+      };
 
       const initMap = async () => {
         try {
           setIsStyleLoading(true);
           setMapError(null);
 
+          const initialMode = basemapModeRef.current;
           const initialStyle = await loadBasemapStyle(
-            basemapModeRef.current,
+            initialMode,
             abortController.signal
           );
           if (disposed) return;
@@ -147,7 +227,6 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
             zoom: DEFAULT_MAP_VIEW.zoom,
             minZoom: DEFAULT_MAP_VIEW.minZoom,
             maxZoom: DEFAULT_MAP_VIEW.maxZoom,
-            // Shift + slepen gebruiken wij voor Straat- & Blokselectie (geen boxZoom)
             boxZoom: false,
             attributionControl: false,
             pitchWithRotate: false,
@@ -155,24 +234,28 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
 
           mapInstance = map;
           mapRef.current = map;
-          appliedBasemapRef.current = basemapModeRef.current;
+          appliedBasemapRef.current = initialMode;
 
           map.on("style.load", () => {
             if (disposed || mapRef.current !== map) return;
             ensureBrkCadastralLayers(
               map,
               basemapModeRef.current,
-              selectedIdsRef.current,
-              followedIdsRef.current
+              visualStateRef.current
             );
             setIsStyleLoading(false);
+            emitViewportDebounced(map, true);
           });
 
           map.on("zoom", () => {
             setZoom(map.getZoom());
           });
 
-          // 60fps GPU Hover via feature-state
+          map.on("moveend", () => {
+            emitViewportDebounced(map, false);
+          });
+
+          // 60fps GPU Hover via feature-state + mutatie/koopsom readout
           map.on("mousemove", BRK_LAYER_IDS.PERCEEL_FILL, (e) => {
             if (boxStartRef.current) return;
             const feature = e.features?.[0];
@@ -208,12 +291,23 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               );
             }
 
-            const parsed = parseBrkParcelFeature(feature, [e.lngLat.lng, e.lngLat.lat]);
+            const parsed = parseBrkParcelFeature(feature, [
+              e.lngLat.lng,
+              e.lngLat.lat,
+            ]);
             if (parsed) {
+              const mutationParcel =
+                mutationParcelsRef.current[parsed.kadastraleAanduiding];
+              const portfolioEntry =
+                portfolioLookupRef.current[parsed.kadastraleAanduiding];
               setHoveredInfo({
                 kadastraleAanduiding: parsed.kadastraleAanduiding,
                 gemeente: parsed.kadastraleGemeente,
                 oppervlakte: parsed.oppervlakte,
+                unlockedKoopsomCents: portfolioEntry?.unlockedKoopsomCents ?? null,
+                unlockedTransactiedatum:
+                  portfolioEntry?.unlockedTransactiedatum ?? null,
+                mutationParcel,
               });
             }
           });
@@ -236,7 +330,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
             setHoveredInfo(null);
           });
 
-          // Zero-latency Click Selectie (0ms uit geladen vector tile)
+          // Zero-latency Click Selectie & 1-klik aankoop voor knipperende mutaties
           map.on("click", (e) => {
             if (suppressNextClickRef.current) {
               suppressNextClickRef.current = false;
@@ -254,10 +348,21 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
             const first = features[0];
             if (!first) return;
 
-            const parsed = parseBrkParcelFeature(first, [e.lngLat.lng, e.lngLat.lat]);
-            if (parsed) {
-              onToggleParcelRef.current(parsed, durationMs);
+            const parsed = parseBrkParcelFeature(first, [
+              e.lngLat.lng,
+              e.lngLat.lat,
+            ]);
+            if (!parsed) return;
+
+            // Eén klik op een knipperend mutatie-perceel koopt direct de koopsom (1 credit)
+            const pendingMutation =
+              mutationParcelsRef.current[parsed.kadastraleAanduiding];
+            if (pendingMutation && onOneClickUnlockMutationRef.current) {
+              onOneClickUnlockMutationRef.current(pendingMutation);
+              return;
             }
+
+            onToggleParcelRef.current?.(parsed, durationMs);
           });
         } catch (err) {
           if ((err as Error).name !== "AbortError" && !disposed) {
@@ -273,6 +378,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
 
       return () => {
         disposed = true;
+        if (viewportTimer !== null) window.clearTimeout(viewportTimer);
         abortController.abort();
         if (mapInstance) {
           mapInstance.remove();
@@ -313,12 +419,52 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       };
     }, [basemapMode]);
 
-    // Synchroniseer geselecteerde & gevolgde percelen direct op de GPU (0ms)
+    // Synchroniseer geselecteerde, gevolgde, ontgrendelde en knipperende percelen op de GPU (0ms)
     React.useEffect(() => {
       const map = mapRef.current;
       if (!map || !map.isStyleLoaded()) return;
-      syncParcelSelectionLayers(map, selectedIds, followedIds);
-    }, [selectedIds, followedIds]);
+      syncParcelSelectionLayers(map, basemapMode, visualState);
+    }, [basemapMode, visualState]);
+
+    // 60fps GPU Pulse-animatie voor percelen met `has_unread_mutation = true`
+    React.useEffect(() => {
+      if (mutationIds.length === 0) return;
+
+      let frameId = 0;
+      const startTime = performance.now();
+
+      const animate = (now: number) => {
+        const map = mapRef.current;
+        if (map && map.isStyleLoaded()) {
+          const elapsed = (now - startTime) / 1000;
+          const wave = (Math.sin(elapsed * Math.PI * 1.65) + 1) / 2; // 0..1
+
+          if (map.getLayer(BRK_LAYER_IDS.PERCEEL_MUTATION_PULSE)) {
+            map.setPaintProperty(
+              BRK_LAYER_IDS.PERCEEL_MUTATION_PULSE,
+              "fill-opacity",
+              0.16 + wave * 0.42
+            );
+          }
+          if (map.getLayer(BRK_LAYER_IDS.PERCEEL_MUTATION_PULSE_OUTLINE)) {
+            map.setPaintProperty(
+              BRK_LAYER_IDS.PERCEEL_MUTATION_PULSE_OUTLINE,
+              "line-width",
+              2.2 + wave * 2.2
+            );
+            map.setPaintProperty(
+              BRK_LAYER_IDS.PERCEEL_MUTATION_PULSE_OUTLINE,
+              "line-opacity",
+              0.55 + wave * 0.45
+            );
+          }
+        }
+        frameId = window.requestAnimationFrame(animate);
+      };
+
+      frameId = window.requestAnimationFrame(animate);
+      return () => window.cancelAnimationFrame(frameId);
+    }, [mutationIds.length]);
 
     // Schakel dragPan uit tijdens expliciete "Selecteer straat"-modus
     React.useEffect(() => {
@@ -336,7 +482,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
 
     // Client-side Sleepselectie (Shift + slepen OF knop "Selecteer straat")
     const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || !onSelectParcelsBatchRef.current) return;
       const shouldBoxSelect = interactionMode === "box" || e.shiftKey;
       if (!shouldBoxSelect) return;
 
@@ -348,7 +494,6 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       const startX = e.clientX - rect.left;
       const startY = e.clientY - rect.top;
 
-      // Blokkeer dragPan tijdens Shift+slepen
       map.dragPan.disable();
       boxStartRef.current = { x: startX, y: startY };
       setMarquee({ left: startX, top: startY, width: 0, height: 0 });
@@ -393,12 +538,10 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
 
       setMarquee(null);
 
-      // Herstel dragPan als we in click-modus zaten (Shift+sleep)
       if (interactionModeRef.current !== "box") {
         map.dragPan.enable();
       }
 
-      // Alleen als er echt gesleept is (> 6px) voeren we bbox-selectie uit
       if (maxX - minX < 6 && maxY - minY < 6) {
         return;
       }
@@ -431,7 +574,10 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       }
 
       if (uniqueByCode.size > 0) {
-        onSelectParcelsBatchRef.current(Array.from(uniqueByCode.values()), durationMs);
+        onSelectParcelsBatchRef.current?.(
+          Array.from(uniqueByCode.values()),
+          durationMs
+        );
       }
     };
 
@@ -492,11 +638,11 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
           <div className="pointer-events-auto absolute bottom-12 left-1/2 z-20 -translate-x-1/2">
             <button
               type="button"
-              onClick={() => mapRef.current?.easeTo({ zoom: 17.2, duration: 550 })}
+              onClick={() => mapRef.current?.easeTo({ zoom: 17.4, duration: 550 })}
               className="flex items-center gap-2 rounded-full border border-slate-200/90 bg-white/95 px-4 py-2 text-xs font-medium text-slate-800 shadow-[0_8px_24px_rgba(15,23,42,0.12)] backdrop-blur-md transition-all hover:border-blue-300 hover:text-blue-700 cursor-pointer"
             >
               <ZoomIn className="h-3.5 w-3.5 text-blue-600" />
-              Zoom in om kadastrale percelen te selecteren
+              Zoom in om kadastrale percelen te zien
               <span className="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-blue-700">
                 z{zoom.toFixed(1)} → z17
               </span>
@@ -504,11 +650,73 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
           </div>
         )}
 
-        {/* 60fps Hover Readout Pill (linksonder) */}
-        <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-wrap items-center gap-2">
+        {/* Hover Banner voor knipperend mutatie-perceel (AVG & Kadaster-compliant tekst) */}
+        {hoveredInfo?.mutationParcel && (
+          <div className="pointer-events-none absolute bottom-14 left-1/2 z-30 w-[min(92%,480px)] -translate-x-1/2">
+            <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50/98 px-3.5 py-2.5 text-xs text-amber-950 shadow-[0_12px_32px_rgba(180,83,9,0.2)] backdrop-blur-md">
+              <BellRing className="mt-0.5 h-4 w-4 shrink-0 animate-pulse text-amber-600" />
+              <div className="leading-snug">
+                <span className="font-mono font-semibold text-amber-900">
+                  {hoveredInfo.kadastraleAanduiding}
+                </span>
+                {" — "}
+                Nieuwe kadastrale mutatie geregistreerd op{" "}
+                <strong className="font-semibold">
+                  {formatDutchDate(
+                    hoveredInfo.mutationParcel.actualiteitRechtensituatie
+                  )}
+                </strong>
+                . Klik om de koopsom op te halen (1 credit).
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Linksonder: Prijsintensiteit Legenda (optioneel) + 60fps Hover Readout */}
+        <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2">
+          {showLegend && (
+            <div className="pointer-events-auto rounded-xl border border-slate-200/90 bg-white/95 px-3 py-2 text-[11px] shadow-md backdrop-blur-md">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <div className="flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-xs border border-blue-700 bg-blue-600/35" />
+                  <span className="text-slate-700">Gevolgd</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-xs border border-amber-600 bg-amber-500/60" />
+                  <span className="text-slate-700">Nieuwe mutatie</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-500">Koopsom:</span>
+                  <span className="font-mono text-[10px] text-slate-500">
+                    {PRICE_COLOR_STOPS[0].label}
+                  </span>
+                  <span
+                    className="h-2.5 w-20 rounded-full border border-emerald-900/15"
+                    style={{
+                      background:
+                        "linear-gradient(90deg, #bbf7d0 0%, #4ade80 35%, #16a34a 70%, #15803d 100%)",
+                    }}
+                  />
+                  <span className="font-mono text-[10px] font-medium text-emerald-800">
+                    {PRICE_COLOR_STOPS[3].label}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
           {hoveredInfo ? (
-            <div className="flex items-center gap-2 rounded-lg border border-slate-200/90 bg-white/95 px-3 py-1.5 text-xs shadow-md backdrop-blur-md">
-              <span className="h-2 w-2 rounded-full bg-blue-600" />
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200/90 bg-white/95 px-3 py-1.5 text-xs shadow-md backdrop-blur-md">
+              <span
+                className={cn(
+                  "h-2 w-2 rounded-full",
+                  hoveredInfo.mutationParcel
+                    ? "bg-amber-500"
+                    : hoveredInfo.unlockedKoopsomCents != null
+                      ? "bg-emerald-600"
+                      : "bg-blue-600"
+                )}
+              />
               <span className="font-mono font-semibold text-slate-900">
                 {hoveredInfo.kadastraleAanduiding}
               </span>
@@ -520,6 +728,14 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
                   {formatAreaM2(hoveredInfo.oppervlakte)}
                 </span>
               ) : null}
+              {hoveredInfo.unlockedKoopsomCents != null && (
+                <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-800">
+                  {formatEuroFromCents(hoveredInfo.unlockedKoopsomCents)}
+                  {hoveredInfo.unlockedTransactiedatum
+                    ? ` · ${formatDutchDate(hoveredInfo.unlockedTransactiedatum)}`
+                    : ""}
+                </span>
+              )}
             </div>
           ) : (
             <div className="hidden items-center gap-2 rounded-lg border border-slate-200/80 bg-white/90 px-2.5 py-1 text-[11px] text-slate-600 shadow-xs backdrop-blur-md sm:flex">
@@ -530,7 +746,9 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               <span>
                 {interactionMode === "box"
                   ? "Sleep een kader over een straat of blok"
-                  : "Klik op perceel · Shift + sleep voor blokselectie"}
+                  : onSelectParcelsBatch
+                    ? "Klik op perceel · Shift + sleep voor blokselectie"
+                    : "Klik op knipperend perceel voor directe koopsom"}
               </span>
             </div>
           )}

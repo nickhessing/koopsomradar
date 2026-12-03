@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { Compass, Coins, LayoutGrid, Map as MapIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
+import { useAccountQuery } from "@/hooks/use-portfolio";
 
 const NAV_ITEMS = [
   { href: "/", label: "Kaart", icon: MapIcon },
@@ -14,6 +15,12 @@ const NAV_ITEMS = [
 
 export function Navbar() {
   const pathname = usePathname();
+  const { data: account } = useAccountQuery();
+
+  const tierLabel = account?.subscriptionTier === "pro" ? "Pro" : "Gratis";
+  const creditsLabel =
+    account != null ? `${account.creditsBalance} credits` : "— credits";
+  const unreadCount = account?.unreadMutationsCount ?? 0;
 
   return (
     <header className="sticky top-0 z-40 h-14 w-full border-b border-slate-200/90 bg-white/95 backdrop-blur-md">
@@ -36,7 +43,7 @@ export function Navbar() {
             </div>
           </Link>
 
-          <nav aria-label="Hoofdnavigatie" className="hidden items-center gap-1 md:flex">
+          <nav aria-label="Hoofdnavigatie" className="flex items-center gap-1">
             {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
               const active = pathname === href;
               return (
@@ -44,7 +51,7 @@ export function Navbar() {
                   key={href}
                   href={href}
                   className={cn(
-                    "inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors",
+                    "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors sm:px-3",
                     active
                       ? "bg-slate-100 text-slate-950"
                       : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
@@ -56,7 +63,15 @@ export function Navbar() {
                       active ? "text-blue-600" : "text-slate-400"
                     )}
                   />
-                  {label}
+                  <span className="hidden sm:inline">{label}</span>
+                  {href === "/dashboard" && unreadCount > 0 && (
+                    <span
+                      title={`${unreadCount} nieuwe kadastrale mutatie(s)`}
+                      className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[10px] font-bold text-white"
+                    >
+                      {unreadCount}
+                    </span>
+                  )}
                 </Link>
               );
             })}
@@ -64,19 +79,21 @@ export function Navbar() {
         </div>
 
         <div className="flex items-center gap-2.5">
-          <div className="hidden items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 py-1 text-xs text-slate-600 sm:flex">
+          <div className="hidden items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 py-1 text-xs text-slate-600 md:flex">
             <span className="h-2 w-2 rounded-full bg-emerald-500" />
-            <span className="font-medium text-slate-800">PDOK Live</span>
+            <span className="font-medium text-slate-800">
+              {account?.storageMode === "postgis" ? "PostGIS Live" : "PDOK Live"}
+            </span>
             <span className="text-slate-300">|</span>
             <span className="font-mono text-[11px] text-slate-500">EPSG:3857</span>
           </div>
 
           <Link href="/prijzen">
             <Badge
-              variant="blue"
-              className="h-7 cursor-pointer px-2.5 text-xs font-medium hover:bg-blue-100/80"
+              variant={account?.subscriptionTier === "pro" ? "emerald" : "blue"}
+              className="h-7 cursor-pointer px-2.5 text-xs font-medium hover:opacity-90"
             >
-              Gratis · 0 credits
+              {tierLabel} · {creditsLabel}
             </Badge>
           </Link>
         </div>

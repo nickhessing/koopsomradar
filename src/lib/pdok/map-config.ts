@@ -32,10 +32,12 @@ export const LUCHTFOTO_SOURCE_ID = "pdok-luchtfoto";
 
 export const BRK_LAYER_IDS = {
   PERCEEL_FILL: "brk-perceel-fill",
+  PERCEEL_MUTATION_PULSE: "brk-perceel-mutation-pulse",
   PAND_LINE: "brk-pand-line",
   GRENS_VOORLOPIG: "brk-grens-voorlopig",
   GRENS_DEFINITIEF: "brk-grens-definitief",
   PERCEEL_SELECTED_OUTLINE: "brk-perceel-selected-outline",
+  PERCEEL_MUTATION_PULSE_OUTLINE: "brk-perceel-mutation-pulse-outline",
   PERCEEL_LABEL: "brk-perceel-label",
 } as const;
 
@@ -56,11 +58,31 @@ export const DEFAULT_MAP_VIEW = {
 export const MIN_PARCEL_INTERACTION_ZOOM = 17;
 
 export const QUICK_JUMP_CITIES = [
-  { label: "Amsterdam", center: [4.8937, 52.3733] as [number, number], zoom: 17.2 },
-  { label: "Utrecht", center: [5.1214, 52.0907] as [number, number], zoom: 17.2 },
-  { label: "Rotterdam", center: [4.4777, 51.9244] as [number, number], zoom: 17.2 },
-  { label: "Den Haag", center: [4.3113, 52.0786] as [number, number], zoom: 17.2 },
+  { label: "Amsterdam", center: [4.8937, 52.3733] as [number, number], zoom: 17.4 },
+  { label: "Utrecht", center: [5.1214, 52.0907] as [number, number], zoom: 17.4 },
+  { label: "Rotterdam", center: [4.4777, 51.9244] as [number, number], zoom: 17.4 },
+  { label: "Den Haag", center: [4.3113, 52.0786] as [number, number], zoom: 17.4 },
 ] as const;
+
+/**
+ * Prijs-intensiteit schaal (euro's -> groentint) voor GPU `interpolate` in MapLibre:
+ * Van lichtgroen `#bbf7d0` tot diep/felgroen `#15803d`.
+ */
+export const PRICE_COLOR_STOPS = [
+  { euro: 150_000, color: "#bbf7d0", label: "€ 150k" },
+  { euro: 450_000, color: "#4ade80", label: "€ 450k" },
+  { euro: 850_000, color: "#16a34a", label: "€ 850k" },
+  { euro: 1_250_000, color: "#15803d", label: "€ 1,25M+" },
+] as const;
+
+export interface ParcelLayerVisualState {
+  selectedIds: string[];
+  followedIds: string[];
+  /** Map van kadastraleAanduiding -> ontgrendelde koopsom in EURO's (niet centen) */
+  unlockedPriceMap?: Record<string, number>;
+  /** Kadastrale aanduidingen met `has_unread_mutation = true` */
+  mutationIds?: string[];
+}
 
 /**
  * MapLibre expressie die uit de live PDOK BRK MVT-eigenschappen de canonieke
@@ -76,33 +98,86 @@ export const KADASTRALE_AANDUIDING_EXPR: ExpressionSpecification = [
   ["to-string", ["coalesce", ["get", "perceelnummer"], ""]],
 ];
 
+function buildUnlockedPriceMatchExpression(
+  unlockedPriceMap: Record<string, number>
+): ExpressionSpecification | null {
+  const entries = Object.entries(unlockedPriceMap).filter(
+    ([code, price]) => Boolean(code) && Number.isFinite(price) && price > 0
+  );
+  if (entries.length === 0) return null;
+
+  const expr: unknown[] = ["match", KADASTRALE_AANDUIDING_EXPR];
+  for (const [code, priceEuro] of entries) {
+    expr.push(code, priceEuro);
+  }
+  expr.push(-1);
+  return expr as ExpressionSpecification;
+}
+
 /**
- * Bouwt een client-side MapLibre fill-color expressie op basis van geselecteerde
- * en gevolgde percelen + GPU hover feature-state.
+ * Data-driven GPU Styling in MapLibre:
+ * - Knipperend perceel (`has_unread_mutation`): opvallende amber basis onder de pulse-laag
+ * - Ontgrendelde koopsom: GPU `interpolate` van lichtgroen `#bbf7d0` naar diepgroen `#15803d`
+ * - Gevolgd zonder koopsom: neutraal blauw `#2563eb`
+ * - Actieve kaartselectie: blauw `#3b82f6`
+ * - Hover via `feature-state`: subtiel lichtblauw `#60a5fa`
  */
 export function buildParcelFillColorExpression(
-  selectedIds: string[],
-  followedIds: string[]
+  state: ParcelLayerVisualState
 ): ExpressionSpecification {
+  const {
+    selectedIds,
+    followedIds,
+    unlockedPriceMap = {},
+    mutationIds = [],
+  } = state;
+
   const cases: unknown[] = ["case"];
+
+  if (mutationIds.length > 0) {
+    cases.push(
+      ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", mutationIds]],
+      "#f59e0b"
+    );
+  }
+
+  const priceMatch = buildUnlockedPriceMatchExpression(unlockedPriceMap);
+  if (priceMatch) {
+    cases.push(
+      [">=", priceMatch, 0],
+      [
+        "interpolate",
+        ["linear"],
+        priceMatch,
+        PRICE_COLOR_STOPS[0].euro,
+        PRICE_COLOR_STOPS[0].color,
+        PRICE_COLOR_STOPS[1].euro,
+        PRICE_COLOR_STOPS[1].color,
+        PRICE_COLOR_STOPS[2].euro,
+        PRICE_COLOR_STOPS[2].color,
+        PRICE_COLOR_STOPS[3].euro,
+        PRICE_COLOR_STOPS[3].color,
+      ]
+    );
+  }
 
   if (followedIds.length > 0) {
     cases.push(
       ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", followedIds]],
-      "#1d4ed8"
+      "#2563eb"
     );
   }
 
   if (selectedIds.length > 0) {
     cases.push(
       ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", selectedIds]],
-      "#2563eb"
+      "#3b82f6"
     );
   }
 
   cases.push(
     ["boolean", ["feature-state", "hover"], false],
-    "#3b82f6",
+    "#60a5fa",
     "rgba(37, 99, 235, 0)"
   );
 
@@ -110,15 +185,36 @@ export function buildParcelFillColorExpression(
 }
 
 export function buildParcelFillOpacityExpression(
-  selectedIds: string[],
-  followedIds: string[]
+  state: ParcelLayerVisualState
 ): ExpressionSpecification {
+  const {
+    selectedIds,
+    followedIds,
+    unlockedPriceMap = {},
+    mutationIds = [],
+  } = state;
+
   const cases: unknown[] = ["case"];
+
+  if (mutationIds.length > 0) {
+    cases.push(
+      ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", mutationIds]],
+      0.24
+    );
+  }
+
+  const unlockedCodes = Object.keys(unlockedPriceMap);
+  if (unlockedCodes.length > 0) {
+    cases.push(
+      ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", unlockedCodes]],
+      0.56
+    );
+  }
 
   if (followedIds.length > 0) {
     cases.push(
       ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", followedIds]],
-      0.32
+      0.3
     );
   }
 
@@ -131,7 +227,7 @@ export function buildParcelFillOpacityExpression(
 
   cases.push(
     ["boolean", ["feature-state", "hover"], false],
-    0.16,
+    0.18,
     0.0
   );
 
@@ -139,19 +235,59 @@ export function buildParcelFillOpacityExpression(
 }
 
 export function buildSelectedOutlineFilter(
-  selectedIds: string[],
-  followedIds: string[]
+  state: ParcelLayerVisualState
 ): ExpressionSpecification {
-  const combined = Array.from(new Set([...selectedIds, ...followedIds]));
+  const unlockedCodes = Object.keys(state.unlockedPriceMap ?? {});
+  const combined = Array.from(
+    new Set([
+      ...state.selectedIds,
+      ...state.followedIds,
+      ...unlockedCodes,
+    ])
+  );
   if (combined.length === 0) {
     return ["==", KADASTRALE_AANDUIDING_EXPR, "__NONE__"];
   }
   return ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", combined]];
 }
 
+export function buildSelectedOutlineColorExpression(
+  state: ParcelLayerVisualState,
+  isAerial: boolean
+): ExpressionSpecification {
+  const unlockedCodes = Object.keys(state.unlockedPriceMap ?? {});
+  const cases: unknown[] = ["case"];
+
+  if (state.selectedIds.length > 0) {
+    cases.push(
+      ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", state.selectedIds]],
+      isAerial ? "#60a5fa" : "#1d4ed8"
+    );
+  }
+
+  if (unlockedCodes.length > 0) {
+    cases.push(
+      ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", unlockedCodes]],
+      isAerial ? "#4ade80" : "#15803d"
+    );
+  }
+
+  cases.push(isAerial ? "#60a5fa" : "#1d4ed8");
+  return cases as ExpressionSpecification;
+}
+
+export function buildMutationPulseFilter(
+  mutationIds: string[] = []
+): ExpressionSpecification {
+  if (mutationIds.length === 0) {
+    return ["==", KADASTRALE_AANDUIDING_EXPR, "__NONE__"];
+  }
+  return ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", mutationIds]];
+}
+
 /**
- * Haalt het officiële PDOK BRT / Luchtfoto style JSON op en verrijkt deze met
- * de Luchtfoto WMTS rasterlaag indien luchtfoto-modus actief is.
+ * Haalt het officiële PDOK BRT / Luchtfoto style JSON op en schoont ongeldige
+ * PDOK-properties op zodat MapLibre v6 deze foutloos rendert.
  */
 export async function loadBasemapStyle(
   mode: BasemapMode,
@@ -170,9 +306,6 @@ export async function loadBasemapStyle(
   const style = (await response.json()) as StyleSpecification;
 
   if (mode === "luchtfoto") {
-    // PDOK's `luchtfoto_labels` style bevat ongeldige `fill-opacity` keys op
-    // `line`/`symbol`-lagen; MapLibre v6 weigert deze strikt. We filteren tot
-    // schone symbol-labels (zonder ongeldige fill-properties) bovenop de HR-luchtfoto.
     const cleanLabelLayers = (style.layers ?? [])
       .filter((layer) => layer.type === "symbol")
       .map((layer) => {
@@ -218,13 +351,12 @@ export async function loadBasemapStyle(
 
 /**
  * Voegt de PDOK BRK Kadastrale Kaart vector tiles bron en alle interactieve
- * perceel-, grens-, pand- en nummerlagen toe aan de MapLibre instantie.
+ * perceel-, prijsintensiteit-, mutatie-pulse-, grens-, pand- en nummerlagen toe.
  */
 export function ensureBrkCadastralLayers(
   map: MapLibreMap,
   basemapMode: BasemapMode,
-  selectedIds: string[],
-  followedIds: string[]
+  state: ParcelLayerVisualState
 ) {
   if (!map.getSource(BRK_SOURCE_ID)) {
     map.addSource(BRK_SOURCE_ID, {
@@ -246,8 +378,23 @@ export function ensureBrkCadastralLayers(
       "source-layer": "perceel",
       minzoom: MIN_PARCEL_INTERACTION_ZOOM,
       paint: {
-        "fill-color": buildParcelFillColorExpression(selectedIds, followedIds),
-        "fill-opacity": buildParcelFillOpacityExpression(selectedIds, followedIds),
+        "fill-color": buildParcelFillColorExpression(state),
+        "fill-opacity": buildParcelFillOpacityExpression(state),
+      },
+    });
+  }
+
+  if (!map.getLayer(BRK_LAYER_IDS.PERCEEL_MUTATION_PULSE)) {
+    map.addLayer({
+      id: BRK_LAYER_IDS.PERCEEL_MUTATION_PULSE,
+      type: "fill",
+      source: BRK_SOURCE_ID,
+      "source-layer": "perceel",
+      minzoom: MIN_PARCEL_INTERACTION_ZOOM,
+      filter: buildMutationPulseFilter(state.mutationIds),
+      paint: {
+        "fill-color": "#f59e0b",
+        "fill-opacity": 0.35,
       },
     });
   }
@@ -304,10 +451,26 @@ export function ensureBrkCadastralLayers(
       source: BRK_SOURCE_ID,
       "source-layer": "perceel",
       minzoom: MIN_PARCEL_INTERACTION_ZOOM,
-      filter: buildSelectedOutlineFilter(selectedIds, followedIds),
+      filter: buildSelectedOutlineFilter(state),
       paint: {
-        "line-color": isAerial ? "#60a5fa" : "#1d4ed8",
+        "line-color": buildSelectedOutlineColorExpression(state, isAerial),
         "line-width": ["interpolate", ["linear"], ["zoom"], 16, 2.0, 18, 2.8, 20, 3.4],
+      },
+    });
+  }
+
+  if (!map.getLayer(BRK_LAYER_IDS.PERCEEL_MUTATION_PULSE_OUTLINE)) {
+    map.addLayer({
+      id: BRK_LAYER_IDS.PERCEEL_MUTATION_PULSE_OUTLINE,
+      type: "line",
+      source: BRK_SOURCE_ID,
+      "source-layer": "perceel",
+      minzoom: MIN_PARCEL_INTERACTION_ZOOM,
+      filter: buildMutationPulseFilter(state.mutationIds),
+      paint: {
+        "line-color": "#d97706",
+        "line-width": 3.4,
+        "line-opacity": 0.95,
       },
     });
   }
@@ -335,31 +498,47 @@ export function ensureBrkCadastralLayers(
 }
 
 /**
- * Werkt de GPU paint & filter expressies bij zonder de kaartstijl te herladen (0ms).
+ * Werkt de GPU paint & filter expressies (prijsintensiteit, selectie en mutatie-pulse)
+ * bij zonder de kaartstijl te herladen (0ms).
  */
 export function syncParcelSelectionLayers(
   map: MapLibreMap,
-  selectedIds: string[],
-  followedIds: string[]
+  basemapMode: BasemapMode,
+  state: ParcelLayerVisualState
 ) {
+  const isAerial = basemapMode === "luchtfoto";
+
   if (map.getLayer(BRK_LAYER_IDS.PERCEEL_FILL)) {
     map.setPaintProperty(
       BRK_LAYER_IDS.PERCEEL_FILL,
       "fill-color",
-      buildParcelFillColorExpression(selectedIds, followedIds)
+      buildParcelFillColorExpression(state)
     );
     map.setPaintProperty(
       BRK_LAYER_IDS.PERCEEL_FILL,
       "fill-opacity",
-      buildParcelFillOpacityExpression(selectedIds, followedIds)
+      buildParcelFillOpacityExpression(state)
     );
   }
 
   if (map.getLayer(BRK_LAYER_IDS.PERCEEL_SELECTED_OUTLINE)) {
     map.setFilter(
       BRK_LAYER_IDS.PERCEEL_SELECTED_OUTLINE,
-      buildSelectedOutlineFilter(selectedIds, followedIds)
+      buildSelectedOutlineFilter(state)
     );
+    map.setPaintProperty(
+      BRK_LAYER_IDS.PERCEEL_SELECTED_OUTLINE,
+      "line-color",
+      buildSelectedOutlineColorExpression(state, isAerial)
+    );
+  }
+
+  const mutationFilter = buildMutationPulseFilter(state.mutationIds);
+  if (map.getLayer(BRK_LAYER_IDS.PERCEEL_MUTATION_PULSE)) {
+    map.setFilter(BRK_LAYER_IDS.PERCEEL_MUTATION_PULSE, mutationFilter);
+  }
+  if (map.getLayer(BRK_LAYER_IDS.PERCEEL_MUTATION_PULSE_OUTLINE)) {
+    map.setFilter(BRK_LAYER_IDS.PERCEEL_MUTATION_PULSE_OUTLINE, mutationFilter);
   }
 }
 

@@ -1,0 +1,92 @@
+import { NextResponse } from "next/server";
+import { getCurrentUserId } from "@/lib/auth/session";
+import { AppError, getPortfolioRepository } from "@/lib/data/repository";
+
+function escapeCsvCell(value: string | number | null | undefined): string {
+  if (value === null || value === undefined) return "";
+  const str = String(value);
+  if (str.includes(";") || str.includes('"') || str.includes("\n") || str.includes("\r")) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+/**
+ * Bulk CSV-export voor gevolgde percelen en ontgrendelde koopsommen (Pro-feature).
+ * Gebruikt UTF-8 BOM + puntkomma-scheiding zodat Microsoft Excel (NL) direct de
+ * kolommen en eurotekens correct opent.
+ */
+export async function GET() {
+  try {
+    const userId = await getCurrentUserId();
+    const repo = await getPortfolioRepository();
+    const [account, parcels] = await Promise.all([
+      repo.getAccountSummary(userId),
+      repo.getAllFollowedParcels(userId),
+    ]);
+
+    if (!account.canExportCsv) {
+      return NextResponse.json(
+        {
+          error:
+            "Bulk CSV/Excel-export is beschikbaar met een KoopsomRadar Pro-abonnement.",
+          code: "PRO_REQUIRED",
+        },
+        { status: 403 }
+      );
+    }
+
+    const header = [
+      "Kadastrale aanduiding",
+      "BAG adres",
+      "Postcode",
+      "Huisnummer",
+      "Koopsom (EUR)",
+      "Transactiedatum",
+      "Rechtensituatie datum",
+      "Nieuwe mutatie",
+      "Gevolgd sinds",
+    ];
+
+    const rows = parcels.map((p) => [
+      p.kadastraleAanduiding,
+      p.bagAdres ?? "",
+      p.postcode ?? "",
+      p.huisnummer ?? "",
+      p.unlockedKoopsomCents != null
+        ? (p.unlockedKoopsomCents / 100).toFixed(2).replace(".", ",")
+        : "",
+      p.unlockedTransactiedatum ?? "",
+      p.unlockedRechtensituatieDatum ?? "",
+      p.hasUnreadMutation ? "Ja (nieuwe kadastrale mutatie)" : "Nee",
+      p.followedAt ? p.followedAt.slice(0, 10) : "",
+    ]);
+
+    const csvBody = [header, ...rows]
+      .map((line) => line.map(escapeCsvCell).join(";"))
+      .join("\r\n");
+
+    const utf8Bom = "\uFEFF";
+    const filename = `koopsomradar-portefeuille-${new Date().toISOString().slice(0, 10)}.csv`;
+
+    return new NextResponse(utf8Bom + csvBody, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${filename}"`,
+        "Cache-Control": "no-store",
+      },
+    });
+  } catch (err) {
+    if (err instanceof AppError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code },
+        { status: err.statusCode }
+      );
+    }
+    return NextResponse.json(
+      { error: "CSV-export mislukt" },
+      { status: 500 }
+    );
+  }
+}

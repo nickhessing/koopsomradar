@@ -23,6 +23,16 @@ export function lngLatToWebMercator(
 }
 
 /**
+ * Converteert Web Mercator (EPSG:3857 x/y meters) terug naar WGS84 [lng, lat].
+ */
+export function webMercatorToLngLat(x: number, y: number): [number, number] {
+  const R = 6378137.0;
+  const lng = (x * 180.0) / (Math.PI * R);
+  const lat = ((2 * Math.atan(Math.exp(y / R)) - Math.PI / 2) * 180.0) / Math.PI;
+  return [lng, lat];
+}
+
+/**
  * Formatteert kadastrale oppervlakte in m² volgens Nederlandse notatie.
  */
 export function formatAreaM2(area?: number | null): string {
@@ -40,4 +50,18 @@ export function formatEuroFromCents(cents: number | bigint): string {
     currency: "EUR",
     maximumFractionDigits: 0,
   }).format(euros);
+}
+
+/**
+ * Formatteert een ISO datumstring (YYYY-MM-DD) naar Nederlandse datum (bijv. 28 nov 2026).
+ */
+export function formatDutchDate(isoDate?: string | null): string {
+  if (!isoDate) return "—";
+  const parsed = new Date(isoDate);
+  if (Number.isNaN(parsed.getTime())) return isoDate;
+  return new Intl.DateTimeFormat("nl-NL", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }).format(parsed);
 }

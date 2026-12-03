@@ -1,0 +1,103 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { getCurrentUserId } from "@/lib/auth/session";
+import { AppError, getPortfolioRepository } from "@/lib/data/repository";
+import { lngLatToWebMercator } from "@/lib/utils";
+
+const FollowItemSchema = z.object({
+  kadastraleAanduiding: z.string().trim().min(3).max(64),
+  bagAdres: z.string().max(255).nullable().optional(),
+  postcode: z.string().max(16).nullable().optional(),
+  huisnummer: z.string().max(32).nullable().optional(),
+  centroidMercator: z
+    .object({
+      x: z.number().finite(),
+      y: z.number().finite(),
+    })
+    .optional(),
+  centroidLngLat: z.tuple([z.number().finite(), z.number().finite()]).optional(),
+});
+
+const FollowBodySchema = z.object({
+  parcels: z.array(FollowItemSchema).min(1).max(200),
+});
+
+const UnfollowBodySchema = z.object({
+  kadastraleAanduidingen: z.array(z.string().trim().min(3).max(64)).min(1).max(200),
+});
+
+export async function POST(request: NextRequest) {
+  try {
+    const json = await request.json();
+    const parsed = FollowBodySchema.safeParse(json);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Ongeldige perceelselectie", details: parsed.error.flatten() },
+        { status: 400 }
+      );
+    }
+
+    const defaultMercator = lngLatToWebMercator(4.8937, 52.3733);
+    const normalized = parsed.data.parcels.map((p) => ({
+      kadastraleAanduiding: p.kadastraleAanduiding,
+      bagAdres: p.bagAdres ?? null,
+      postcode: p.postcode ?? null,
+      huisnummer: p.huisnummer ?? null,
+      centroidMercator:
+        p.centroidMercator ??
+        (p.centroidLngLat
+          ? lngLatToWebMercator(p.centroidLngLat[0], p.centroidLngLat[1])
+          : defaultMercator),
+    }));
+
+    const userId = await getCurrentUserId();
+    const repo = await getPortfolioRepository();
+    const result = await repo.followParcels(userId, normalized);
+
+    return NextResponse.json(result, { status: 200 });
+  } catch (err) {
+    if (err instanceof AppError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code },
+        { status: err.statusCode }
+      );
+    }
+    return NextResponse.json(
+      { error: "Opslaan van gevolgde percelen mislukt" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(request: NextRequest) {
+  try {
+    const json = await request.json();
+    const parsed = UnfollowBodySchema.safeParse(json);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Ongeldige kadastrale aanduidingen" },
+        { status: 400 }
+      );
+    }
+
+    const userId = await getCurrentUserId();
+    const repo = await getPortfolioRepository();
+    const result = await repo.unfollowParcels(
+      userId,
+      parsed.data.kadastraleAanduidingen
+    );
+
+    return NextResponse.json(result, { status: 200 });
+  } catch (err) {
+    if (err instanceof AppError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code },
+        { status: err.statusCode }
+      );
+    }
+    return NextResponse.json(
+      { error: "Verwijderen uit gevolgde percelen mislukt" },
+      { status: 500 }
+    );
+  }
+}
