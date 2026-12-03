@@ -67,6 +67,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
   ) {
     const containerRef = React.useRef<HTMLDivElement>(null);
     const mapRef = React.useRef<MapLibreMap | null>(null);
+    const appliedBasemapRef = React.useRef<BasemapMode | null>(null);
     const hoveredFeatureIdRef = React.useRef<string | number | null>(null);
 
     // Refs voor up-to-date callbacks & state in MapLibre event listeners zonder re-init
@@ -154,8 +155,10 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
 
           mapInstance = map;
           mapRef.current = map;
+          appliedBasemapRef.current = basemapModeRef.current;
 
           map.on("style.load", () => {
+            if (disposed || mapRef.current !== map) return;
             ensureBrkCadastralLayers(
               map,
               basemapModeRef.current,
@@ -273,37 +276,41 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
         abortController.abort();
         if (mapInstance) {
           mapInstance.remove();
-          mapRef.current = null;
+          if (mapRef.current === mapInstance) {
+            mapRef.current = null;
+          }
         }
+        appliedBasemapRef.current = null;
       };
     }, []);
 
     // Synchroniseer basemap-wissel (BRT <-> Luchtfoto) met behoud van camera & selectie
-    const isFirstBasemapRender = React.useRef(true);
     React.useEffect(() => {
-      if (isFirstBasemapRender.current) {
-        isFirstBasemapRender.current = false;
-        return;
-      }
-
       const map = mapRef.current;
       if (!map) return;
+      if (appliedBasemapRef.current === basemapMode) return;
 
+      let cancelled = false;
       const controller = new AbortController();
       setIsStyleLoading(true);
 
       loadBasemapStyle(basemapMode, controller.signal)
         .then((nextStyle) => {
+          if (cancelled || mapRef.current !== map) return;
           hoveredFeatureIdRef.current = null;
-          map.setStyle(nextStyle);
+          appliedBasemapRef.current = basemapMode;
+          map.setStyle(nextStyle, { diff: false });
         })
         .catch((err) => {
-          if ((err as Error).name !== "AbortError") {
+          if (!cancelled && (err as Error).name !== "AbortError") {
             setIsStyleLoading(false);
           }
         });
 
-      return () => controller.abort();
+      return () => {
+        cancelled = true;
+        controller.abort();
+      };
     }, [basemapMode]);
 
     // Synchroniseer geselecteerde & gevolgde percelen direct op de GPU (0ms)

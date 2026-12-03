@@ -170,6 +170,23 @@ export async function loadBasemapStyle(
   const style = (await response.json()) as StyleSpecification;
 
   if (mode === "luchtfoto") {
+    // PDOK's `luchtfoto_labels` style bevat ongeldige `fill-opacity` keys op
+    // `line`/`symbol`-lagen; MapLibre v6 weigert deze strikt. We filteren tot
+    // schone symbol-labels (zonder ongeldige fill-properties) bovenop de HR-luchtfoto.
+    const cleanLabelLayers = (style.layers ?? [])
+      .filter((layer) => layer.type === "symbol")
+      .map((layer) => {
+        if (!("paint" in layer) || !layer.paint) return layer;
+        const sanitizedPaint = { ...(layer.paint as Record<string, unknown>) };
+        delete sanitizedPaint["fill-opacity"];
+        delete sanitizedPaint["fill-color"];
+        delete sanitizedPaint["fill-outline-color"];
+        return {
+          ...layer,
+          paint: sanitizedPaint,
+        } as typeof layer;
+      });
+
     style.sources = {
       ...style.sources,
       [LUCHTFOTO_SOURCE_ID]: {
@@ -192,7 +209,7 @@ export async function loadBasemapStyle(
           "raster-contrast": 0.04,
         },
       },
-      ...(style.layers ?? []),
+      ...cleanLabelLayers,
     ];
   }
 
