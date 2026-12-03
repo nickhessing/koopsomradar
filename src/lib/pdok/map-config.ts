@@ -76,15 +76,159 @@ export const QUICK_JUMP_CITIES = [
 ] as const;
 
 /**
- * Prijs-intensiteit schaal (euro's -> groentint) voor GPU `interpolate` in MapLibre:
- * Van lichtgroen `#bbf7d0` tot diep/felgroen `#15803d`.
+ * 5-traps cartografische groen-emeraldschaal met hoog contrast zodat ook
+ * kleine prijsverschillen (bijv. huizen tussen € 400k en € 500k) direct
+ * duidelijk zichtbaar zijn op de kaart.
  */
-export const PRICE_COLOR_STOPS = [
-  { euro: 150_000, color: "#bbf7d0", label: "€ 150k" },
-  { euro: 450_000, color: "#4ade80", label: "€ 450k" },
-  { euro: 850_000, color: "#16a34a", label: "€ 850k" },
-  { euro: 1_250_000, color: "#15803d", label: "€ 1,25M+" },
+export const PRICE_RAMP_COLORS = [
+  "#d9f99d", // 0%   — licht limoen-mint (laagste in beeld)
+  "#86efac", // 25%  — fris lichtgroen
+  "#22c55e", // 50%  — helder emerald
+  "#15803d", // 75%  — diep bosgroen
+  "#064e3b", // 100% — donker emerald-den (hoogste in beeld)
 ] as const;
+
+export const PRICE_LEGEND_GRADIENT =
+  "linear-gradient(90deg, #d9f99d 0%, #86efac 25%, #22c55e 50%, #15803d 75%, #064e3b 100%)";
+
+export interface PriceColorStop {
+  euro: number;
+  color: string;
+}
+
+export interface DynamicPriceScale {
+  stops: [
+    PriceColorStop,
+    PriceColorStop,
+    PriceColorStop,
+    PriceColorStop,
+    PriceColorStop,
+  ];
+  minEuro: number;
+  maxEuro: number;
+  minLabel: string;
+  midLabel: string;
+  maxLabel: string;
+  sampleCount: number;
+  scope: "viewport" | "portfolio" | "default";
+}
+
+export function formatCompactEuro(euros: number): string {
+  if (euros >= 1_000_000) {
+    const m = (euros / 1_000_000)
+      .toFixed(2)
+      .replace(".", ",")
+      .replace(/,00$/, "")
+      .replace(/(,\d)0$/, "$1");
+    return `€ ${m}M`;
+  }
+  if (euros >= 1_000) {
+    return `€ ${Math.round(euros / 1_000)}k`;
+  }
+  return `€ ${Math.round(euros)}`;
+}
+
+function buildFiveStops(minEuro: number, maxEuro: number): DynamicPriceScale["stops"] {
+  const safeMin = Math.max(1_000, Math.round(minEuro));
+  const safeMax = Math.max(safeMin + 4_000, Math.round(maxEuro));
+  const span = safeMax - safeMin;
+  return [
+    { euro: safeMin, color: PRICE_RAMP_COLORS[0] },
+    { euro: Math.round(safeMin + span * 0.25), color: PRICE_RAMP_COLORS[1] },
+    { euro: Math.round(safeMin + span * 0.5), color: PRICE_RAMP_COLORS[2] },
+    { euro: Math.round(safeMin + span * 0.75), color: PRICE_RAMP_COLORS[3] },
+    { euro: safeMax, color: PRICE_RAMP_COLORS[4] },
+  ];
+}
+
+export const DEFAULT_PRICE_SCALE: DynamicPriceScale = {
+  stops: buildFiveStops(150_000, 1_250_000),
+  minEuro: 150_000,
+  maxEuro: 1_250_000,
+  minLabel: "€ 150k",
+  midLabel: "€ 700k",
+  maxLabel: "€ 1,25M",
+  sampleCount: 0,
+  scope: "default",
+};
+
+/**
+ * Berekent een dynamische, uitschieter-bestendige kleurschaal op basis van de
+ * koopsommen die op dit moment zichtbaar zijn binnen de kaart-viewport.
+ *
+ * Voorbeeld: bij huizen tussen € 405k en € 495k in beeld schaalt de legenda
+ * automatisch naar € 400k — € 500k zodat het volledige 5-staps kleurspectrum
+ * benut wordt voor het zichtbare prijsverschil.
+ */
+export function computeDynamicPriceScale(
+  viewportPricesEuro: number[],
+  fallbackPortfolioPricesEuro: number[] = []
+): DynamicPriceScale {
+  const cleanViewport = viewportPricesEuro
+    .filter((v) => Number.isFinite(v) && v > 0)
+    .sort((a, b) => a - b);
+
+  const cleanFallback = fallbackPortfolioPricesEuro
+    .filter((v) => Number.isFinite(v) && v > 0)
+    .sort((a, b) => a - b);
+
+  const active = cleanViewport.length > 0 ? cleanViewport : cleanFallback;
+  const scope: DynamicPriceScale["scope"] =
+    cleanViewport.length > 0
+      ? "viewport"
+      : cleanFallback.length > 0
+        ? "portfolio"
+        : "default";
+
+  if (active.length === 0) {
+    return DEFAULT_PRICE_SCALE;
+  }
+
+  let rawMin: number;
+  let rawMax: number;
+
+  if (active.length >= 6) {
+    // 5e–95e percentiel voorkomt dat één extreme uitschieter normale woningen platdrukt
+    const lowIdx = Math.floor((active.length - 1) * 0.05);
+    const highIdx = Math.ceil((active.length - 1) * 0.95);
+    rawMin = active[lowIdx];
+    rawMax = active[highIdx];
+  } else {
+    rawMin = active[0];
+    rawMax = active[active.length - 1];
+  }
+
+  // Enkele woning of vrijwel identieke prijzen -> symmetrische band (±15%, min € 25k)
+  if (rawMax - rawMin < 10_000) {
+    const center = (rawMin + rawMax) / 2;
+    const delta = Math.max(25_000, Math.round((center * 0.15) / 5_000) * 5_000);
+    rawMin = Math.max(25_000, center - delta);
+    rawMax = center + delta;
+  }
+
+  const rawSpan = rawMax - rawMin;
+  const step =
+    rawSpan <= 150_000
+      ? 5_000
+      : rawSpan <= 600_000
+        ? 10_000
+        : 25_000;
+
+  const minEuro = Math.max(step, Math.floor(rawMin / step) * step);
+  const maxEuro = Math.max(minEuro + step * 4, Math.ceil(rawMax / step) * step);
+  const midEuro = Math.round((minEuro + maxEuro) / 2);
+
+  return {
+    stops: buildFiveStops(minEuro, maxEuro),
+    minEuro,
+    maxEuro,
+    minLabel: formatCompactEuro(minEuro),
+    midLabel: formatCompactEuro(midEuro),
+    maxLabel: formatCompactEuro(maxEuro),
+    sampleCount: active.length,
+    scope,
+  };
+}
 
 export interface OverviewParcelPoint {
   kadastraleAanduiding: string;
@@ -105,6 +249,8 @@ export interface ParcelLayerVisualState {
   unlockedPriceMap?: Record<string, number>;
   /** Kadastrale aanduidingen met `has_unread_mutation = true` */
   mutationIds?: string[];
+  /** Dynamische 5-staps prijsschaal o.b.v. zichtbare kaart-viewport */
+  priceStops?: PriceColorStop[];
 }
 
 /**
@@ -137,10 +283,36 @@ function buildUnlockedPriceMatchExpression(
   return expr as ExpressionSpecification;
 }
 
+export function buildPriceInterpolateExpression(
+  valueExpr: ExpressionSpecification,
+  stops: PriceColorStop[] = DEFAULT_PRICE_SCALE.stops
+): ExpressionSpecification {
+  const activeStops =
+    stops.length >= 2 ? stops : DEFAULT_PRICE_SCALE.stops;
+  const expr: unknown[] = ["interpolate", ["linear"], valueExpr];
+  for (const s of activeStops) {
+    expr.push(s.euro, s.color);
+  }
+  return expr as ExpressionSpecification;
+}
+
+export function buildOverviewPointColorExpression(
+  stops: PriceColorStop[] = DEFAULT_PRICE_SCALE.stops
+): ExpressionSpecification {
+  return [
+    "case",
+    ["==", ["get", "hasMutation"], 1],
+    "#f59e0b",
+    ["==", ["get", "isUnlocked"], 1],
+    buildPriceInterpolateExpression(["get", "priceEuro"], stops),
+    "#2563eb",
+  ] as ExpressionSpecification;
+}
+
 /**
  * Data-driven GPU Styling in MapLibre:
  * - Knipperend perceel (`has_unread_mutation`): opvallende amber basis onder de pulse-laag
- * - Ontgrendelde koopsom: GPU `interpolate` van lichtgroen `#bbf7d0` naar diepgroen `#15803d`
+ * - Ontgrendelde koopsom: dynamische 5-staps GPU `interpolate` o.b.v. zichtbare kaart-viewport
  * - Gevolgd zonder koopsom: neutraal blauw `#2563eb`
  * - Actieve kaartselectie: blauw `#3b82f6`
  * - Hover via `feature-state`: subtiel lichtblauw `#60a5fa`
@@ -153,6 +325,7 @@ export function buildParcelFillColorExpression(
     followedIds,
     unlockedPriceMap = {},
     mutationIds = [],
+    priceStops = DEFAULT_PRICE_SCALE.stops,
   } = state;
 
   const cases: unknown[] = ["case"];
@@ -168,19 +341,7 @@ export function buildParcelFillColorExpression(
   if (priceMatch) {
     cases.push(
       [">=", priceMatch, 0],
-      [
-        "interpolate",
-        ["linear"],
-        priceMatch,
-        PRICE_COLOR_STOPS[0].euro,
-        PRICE_COLOR_STOPS[0].color,
-        PRICE_COLOR_STOPS[1].euro,
-        PRICE_COLOR_STOPS[1].color,
-        PRICE_COLOR_STOPS[2].euro,
-        PRICE_COLOR_STOPS[2].color,
-        PRICE_COLOR_STOPS[3].euro,
-        PRICE_COLOR_STOPS[3].color,
-      ]
+      buildPriceInterpolateExpression(priceMatch, priceStops)
     );
   }
 
@@ -568,17 +729,46 @@ export function syncParcelSelectionLayers(
   if (map.getLayer(BRK_LAYER_IDS.PERCEEL_MUTATION_PULSE_OUTLINE)) {
     map.setFilter(BRK_LAYER_IDS.PERCEEL_MUTATION_PULSE_OUTLINE, mutationFilter);
   }
+
+  // Synchroniseer ook de uitgezoomde overzichtspunten & clusters met de dynamische viewport-kleurschaal
+  if (map.getLayer(OVERVIEW_LAYER_IDS.POINT_CIRCLE)) {
+    map.setPaintProperty(
+      OVERVIEW_LAYER_IDS.POINT_CIRCLE,
+      "circle-color",
+      buildOverviewPointColorExpression(state.priceStops)
+    );
+  }
+  if (map.getLayer(OVERVIEW_LAYER_IDS.CLUSTER_CIRCLE)) {
+    map.setPaintProperty(
+      OVERVIEW_LAYER_IDS.CLUSTER_CIRCLE,
+      "circle-color",
+      buildClusterCircleColorExpression(state.priceStops)
+    );
+  }
 }
 
-function formatCompactEuro(euros: number): string {
-  if (euros >= 1_000_000) {
-    const m = (euros / 1_000_000).toFixed(2).replace(".", ",").replace(/,00$/, "");
-    return `€ ${m}M`;
-  }
-  if (euros >= 1_000) {
-    return `€ ${Math.round(euros / 1_000)}k`;
-  }
-  return `€ ${Math.round(euros)}`;
+export function buildClusterCircleColorExpression(
+  stops: PriceColorStop[] = DEFAULT_PRICE_SCALE.stops
+): ExpressionSpecification {
+  const s = stops.length >= 5 ? stops : DEFAULT_PRICE_SCALE.stops;
+  return [
+    "case",
+    [">", ["get", "has_mutation"], 0],
+    "#d97706",
+    [">", ["get", "unlocked_count"], 0],
+    [
+      "interpolate",
+      ["linear"],
+      ["get", "max_price_euro"],
+      s[0].euro,
+      "#22c55e",
+      s[2].euro,
+      "#15803d",
+      s[4].euro,
+      "#064e3b",
+    ],
+    "#2563eb",
+  ] as ExpressionSpecification;
 }
 
 /**
@@ -625,7 +815,8 @@ export function buildOverviewGeoJson(
 export function ensureOverviewLayers(
   map: MapLibreMap,
   basemapMode: BasemapMode,
-  points: OverviewParcelPoint[]
+  points: OverviewParcelPoint[],
+  priceStops?: PriceColorStop[]
 ) {
   const isAerial = basemapMode === "luchtfoto";
 
@@ -698,24 +889,7 @@ export function ensureOverviewLayers(
           50,
           27,
         ],
-        "circle-color": [
-          "case",
-          [">", ["get", "has_mutation"], 0],
-          "#d97706",
-          [">", ["get", "unlocked_count"], 0],
-          [
-            "interpolate",
-            ["linear"],
-            ["get", "max_price_euro"],
-            PRICE_COLOR_STOPS[0].euro,
-            "#22c55e",
-            PRICE_COLOR_STOPS[2].euro,
-            "#16a34a",
-            PRICE_COLOR_STOPS[3].euro,
-            "#15803d",
-          ],
-          "#2563eb",
-        ],
+        "circle-color": buildClusterCircleColorExpression(priceStops),
         "circle-stroke-width": 2.5,
         "circle-stroke-color": "#ffffff",
       },
@@ -800,26 +974,7 @@ export function ensureOverviewLayers(
           16.9,
           10.5,
         ],
-        "circle-color": [
-          "case",
-          ["==", ["get", "hasMutation"], 1],
-          "#f59e0b",
-          ["==", ["get", "isUnlocked"], 1],
-          [
-            "interpolate",
-            ["linear"],
-            ["get", "priceEuro"],
-            PRICE_COLOR_STOPS[0].euro,
-            PRICE_COLOR_STOPS[0].color,
-            PRICE_COLOR_STOPS[1].euro,
-            PRICE_COLOR_STOPS[1].color,
-            PRICE_COLOR_STOPS[2].euro,
-            PRICE_COLOR_STOPS[2].color,
-            PRICE_COLOR_STOPS[3].euro,
-            PRICE_COLOR_STOPS[3].color,
-          ],
-          "#2563eb",
-        ],
+        "circle-color": buildOverviewPointColorExpression(priceStops),
         "circle-stroke-width": 2.2,
         "circle-stroke-color": "#ffffff",
       },

@@ -22,7 +22,8 @@ import {
   MIN_PARCEL_INTERACTION_ZOOM,
   OVERVIEW_LAYER_IDS,
   OVERVIEW_SOURCE_ID,
-  PRICE_COLOR_STOPS,
+  PRICE_LEGEND_GRADIENT,
+  computeDynamicPriceScale,
   ensureAreaOverlayLayers,
   ensureBrkCadastralLayers,
   ensureOverviewLayers,
@@ -149,14 +150,58 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       [mutationParcels]
     );
 
+    const [viewportLngLatBounds, setViewportLngLatBounds] = React.useState<
+      [number, number, number, number] | null
+    >(null);
+
+    // Dynamische kleurschaal berekend uit zichtbare ontgrendelde koopsommen in de huidige kaart-viewport
+    const dynamicPriceScale = React.useMemo(() => {
+      const visiblePrices: number[] = [];
+      const allPortfolioPrices: number[] = [];
+
+      if (overviewPoints.length > 0) {
+        for (const pt of overviewPoints) {
+          if (pt.hasUnreadMutation) continue;
+          if (pt.unlockedKoopsomCents == null || pt.unlockedKoopsomCents <= 0) {
+            continue;
+          }
+          const priceEuro = pt.unlockedKoopsomCents / 100;
+          allPortfolioPrices.push(priceEuro);
+
+          if (viewportLngLatBounds) {
+            const [west, south, east, north] = viewportLngLatBounds;
+            const [lng, lat] = pt.centroidLngLat;
+            if (lng >= west && lng <= east && lat >= south && lat <= north) {
+              visiblePrices.push(priceEuro);
+            }
+          }
+        }
+      } else {
+        for (const [code, euro] of Object.entries(unlockedPriceMap)) {
+          if (!mutationParcels[code] && euro > 0) {
+            allPortfolioPrices.push(euro);
+          }
+        }
+      }
+
+      return computeDynamicPriceScale(visiblePrices, allPortfolioPrices);
+    }, [overviewPoints, viewportLngLatBounds, unlockedPriceMap, mutationParcels]);
+
     const visualState = React.useMemo<ParcelLayerVisualState>(
       () => ({
         selectedIds,
         followedIds,
         unlockedPriceMap,
         mutationIds,
+        priceStops: dynamicPriceScale.stops,
       }),
-      [selectedIds, followedIds, unlockedPriceMap, mutationIds]
+      [
+        selectedIds,
+        followedIds,
+        unlockedPriceMap,
+        mutationIds,
+        dynamicPriceScale.stops,
+      ]
     );
 
     // Refs voor stabiele MapLibre callbacks zonder re-init
@@ -293,6 +338,17 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
           mapRef.current = map;
           appliedBasemapRef.current = initialMode;
 
+          const syncViewportBounds = () => {
+            if (disposed || mapRef.current !== map) return;
+            const b = map.getBounds();
+            setViewportLngLatBounds([
+              b.getWest(),
+              b.getSouth(),
+              b.getEast(),
+              b.getNorth(),
+            ]);
+          };
+
           map.on("style.load", () => {
             if (disposed || mapRef.current !== map) return;
             ensureBrkCadastralLayers(
@@ -303,7 +359,8 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
             ensureOverviewLayers(
               map,
               basemapModeRef.current,
-              overviewPointsRef.current
+              overviewPointsRef.current,
+              visualStateRef.current.priceStops
             );
             ensureAreaOverlayLayers(
               map,
@@ -311,6 +368,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               areaOverlaysRef.current
             );
             setIsStyleLoading(false);
+            syncViewportBounds();
             emitViewportDebounced(map, true);
           });
 
@@ -319,6 +377,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
           });
 
           map.on("moveend", () => {
+            syncViewportBounds();
             emitViewportDebounced(map, false);
           });
 
@@ -596,10 +655,10 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       };
     }, [basemapMode]);
 
-    // Synchroniseer geselecteerde, gevolgde, ontgrendelde en knipperende percelen op de GPU (0ms)
+    // Synchroniseer geselecteerde, gevolgde, ontgrendelde (incl. dynamische kleurschaal) en knipperende percelen op de GPU (0ms)
     React.useEffect(() => {
       const map = mapRef.current;
-      if (!map || !map.isStyleLoaded()) return;
+      if (!map) return;
       syncParcelSelectionLayers(map, basemapMode, visualState);
     }, [basemapMode, visualState]);
 
@@ -948,7 +1007,19 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
           ) : null}
 
           {showLegend && (
-            <div className="pointer-events-auto flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-slate-200/80 bg-white/92 px-3 py-1.5 text-[11px] text-slate-600 shadow-[0_2px_12px_rgba(15,23,42,0.06)] backdrop-blur-md">
+            <div
+              id="map-price-legend"
+              title={
+                dynamicPriceScale.scope === "viewport"
+                  ? `Dynamische kleurschaal o.b.v. ${dynamicPriceScale.sampleCount} ${
+                      dynamicPriceScale.sampleCount === 1
+                        ? "zichtbare koopsom"
+                        : "zichtbare koopsommen"
+                    } in beeld`
+                  : "Kleurschaal koopsommen"
+              }
+              className="pointer-events-auto flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-slate-200/80 bg-white/94 px-3 py-1.5 text-[11px] text-slate-600 shadow-[0_2px_12px_rgba(15,23,42,0.06)] backdrop-blur-md"
+            >
               <span className="flex items-center gap-1.5">
                 <span className="h-2 w-2 rounded-full bg-blue-600" />
                 Gevolgd
@@ -958,18 +1029,15 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
                 Mutatie
               </span>
               <span className="flex items-center gap-1.5">
-                <span className="font-mono text-[10px] text-slate-400">
-                  {PRICE_COLOR_STOPS[0].label}
+                <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+                  {dynamicPriceScale.minLabel}
                 </span>
                 <span
-                  className="h-2 w-14 rounded-full"
-                  style={{
-                    background:
-                      "linear-gradient(90deg, #bbf7d0 0%, #4ade80 35%, #16a34a 70%, #15803d 100%)",
-                  }}
+                  className="h-2 w-16 rounded-full ring-1 ring-slate-900/10"
+                  style={{ background: PRICE_LEGEND_GRADIENT }}
                 />
-                <span className="font-mono text-[10px] font-medium text-emerald-700">
-                  {PRICE_COLOR_STOPS[3].label}
+                <span className="font-mono text-[10px] font-semibold text-emerald-900 tabular-nums">
+                  {dynamicPriceScale.maxLabel}
                 </span>
               </span>
             </div>
