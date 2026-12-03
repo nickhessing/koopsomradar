@@ -210,13 +210,18 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       fitBounds: (bbox, padding) => {
         const map = mapRef.current;
         if (!map) return;
+        const isMobile =
+          typeof window !== "undefined" && window.innerWidth < 768;
+        const defaultPadding = isMobile
+          ? { top: 76, bottom: 280, left: 24, right: 24 }
+          : { top: 88, bottom: 88, left: 64, right: 390 };
         map.fitBounds(
           [
             [bbox[0], bbox[1]],
             [bbox[2], bbox[3]],
           ],
           {
-            padding: padding ?? { top: 88, bottom: 88, left: 64, right: 390 },
+            padding: padding ?? defaultPadding,
             maxZoom: 17.8,
             duration: 750,
             essential: true,
@@ -864,7 +869,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
         )}
 
         {/* Linksonder: Zoom-pill (bij z < 17) + Compacte Legenda + Hover Readout */}
-        <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex max-w-[calc(100%-10rem)] flex-col items-start gap-2">
+        <div className="pointer-events-none absolute bottom-11 left-3 z-20 flex max-w-[calc(100%-4.5rem)] flex-col items-start gap-2 sm:bottom-3 sm:max-w-[calc(100%-15rem)]">
           {!isStyleLoading && !mapError && isBelowParcelZoom && (
             <button
               type="button"

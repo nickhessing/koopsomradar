@@ -13,6 +13,8 @@ const buttonVariants = cva(
           "bg-slate-900 text-white hover:bg-slate-800 active:scale-[0.99]",
         emerald:
           "bg-emerald-700 text-white hover:bg-emerald-800 active:scale-[0.99]",
+        amber:
+          "bg-amber-600 text-white hover:bg-amber-700 active:scale-[0.99]",
         outline:
           "border border-slate-200/90 bg-white text-slate-700 hover:bg-slate-50 hover:border-slate-300 hover:text-slate-950",
         secondary:
@@ -23,10 +25,10 @@ const buttonVariants = cva(
           "bg-red-600 text-white hover:bg-red-700",
       },
       size: {
-        default: "h-9 px-3.5 py-2",
-        sm: "h-8 rounded-md px-2.5 text-xs",
-        lg: "h-10 rounded-lg px-5 text-sm",
-        icon: "h-9 w-9",
+        default: "h-11 px-4 text-sm md:h-9 md:px-3.5",
+        sm: "h-10 px-3 text-xs md:h-8 md:px-2.5",
+        lg: "h-12 px-5 text-sm md:h-10",
+        icon: "h-10 w-10 md:h-8 md:w-8",
       },
     },
     defaultVariants: {
@@ -52,5 +54,32 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   }
 );
 Button.displayName = "Button";
+
+export interface IconButtonProps
+  extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  tone?: "neutral" | "danger" | "active";
+}
+
+export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
+  ({ className, tone = "neutral", type = "button", ...props }, ref) => {
+    return (
+      <button
+        ref={ref}
+        type={type}
+        className={cn(
+          "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors cursor-pointer md:h-7 md:w-7 md:rounded-lg",
+          tone === "danger"
+            ? "text-slate-400 hover:bg-red-50 hover:text-red-600"
+            : tone === "active"
+              ? "text-blue-600 hover:bg-blue-50"
+              : "text-slate-400 hover:bg-slate-100 hover:text-slate-700",
+          className
+        )}
+        {...props}
+      />
+    );
+  }
+);
+IconButton.displayName = "IconButton";
 
 export { buttonVariants };

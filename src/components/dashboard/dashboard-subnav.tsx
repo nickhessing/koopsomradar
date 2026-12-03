@@ -16,8 +16,8 @@ export function DashboardSubnav() {
   const pathname = usePathname();
 
   return (
-    <div className="border-b border-slate-200/75 bg-white">
-      <div className="mx-auto flex max-w-5xl items-center gap-6 overflow-x-auto px-4 sm:px-6">
+    <div className="shrink-0 border-b border-slate-200/75 bg-white">
+      <div className="no-scrollbar mx-auto flex max-w-5xl items-center gap-5 overflow-x-auto px-4 sm:gap-6 sm:px-6">
         {SUBNAV_ITEMS.map(({ href, label, icon: Icon }) => {
           const active = pathname === href;
           return (

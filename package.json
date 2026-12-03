@@ -12,7 +12,8 @@
     "db:validate": "prisma validate",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
-    "db:push": "prisma db push"
+    "db:push": "prisma db push",
+    "design:snapshots": "python3 scripts/capture-design-snapshots.py"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",

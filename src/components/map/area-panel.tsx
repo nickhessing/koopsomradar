@@ -17,7 +17,7 @@ import {
   type AreaLevel,
 } from "@/lib/areas/types";
 import { useAreaChildrenQuery } from "@/hooks/use-areas";
-import { Button } from "@/components/ui/button";
+import { Button, IconButton, ResponsiveSheet } from "@/components/ui";
 import { cn, formatEuroFromCents } from "@/lib/utils";
 
 interface AreaPanelProps {
@@ -75,12 +75,9 @@ export function AreaPanel({
   const linkedCount = area.linkedParcels?.length ?? 0;
 
   return (
-    <aside
-      aria-label={`Gebied ${area.name}`}
-      className="pointer-events-auto flex max-h-[calc(100vh-15.5rem)] w-[348px] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white/96 shadow-[0_12px_40px_rgba(15,23,42,0.12)] backdrop-blur-md"
-    >
+    <ResponsiveSheet ariaLabel={`Gebied ${area.name}`}>
       {/* Header + Klikbare hiërarchie-breadcrumbs */}
-      <div className="border-b border-slate-100 px-4 pt-3.5 pb-3">
+      <div className="border-b border-slate-100 px-4 pt-2.5 pb-3 md:pt-3.5">
         {area.breadcrumbs.length > 1 && (
           <nav
             aria-label="Gebiedshiërarchie"
@@ -128,14 +125,12 @@ export function AreaPanel({
             </p>
           </div>
 
-          <button
-            type="button"
+          <IconButton
             onClick={onClose}
             aria-label="Gebiedspaneel sluiten"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
           >
             <X className="h-4 w-4" strokeWidth={1.75} />
-          </button>
+          </IconButton>
         </div>
 
         {/* Subtiele CBS kerncijfers */}
@@ -290,6 +285,6 @@ export function AreaPanel({
           </div>
         </div>
       )}
-    </aside>
+    </ResponsiveSheet>
   );
 }

@@ -1,17 +1,12 @@
 "use client";
 
 import * as React from "react";
-import {
-  AlertTriangle,
-  BoxSelect,
-  Check,
-  Satellite,
-  X,
-} from "lucide-react";
+import { BoxSelect, Satellite } from "lucide-react";
 import { AddressSearch } from "./address-search";
 import { AreaPanel } from "./area-panel";
 import { CadastralMap, type CadastralMapHandle } from "./cadastral-map";
 import { SelectionPanel } from "./selection-panel";
+import { FeedbackBanner, LegalFooter } from "@/components/ui";
 import type {
   BasemapMode,
   InteractionMode,
@@ -594,7 +589,7 @@ export function KaartExplorer() {
     !activeArea && (selectedParcels.length > 0 || Boolean(activeLookup));
 
   return (
-    <div className="flex h-[calc(100vh-3.5rem)] w-full flex-col overflow-hidden">
+    <div className="flex h-[calc(100dvh-3.5rem-4rem-env(safe-area-inset-bottom))] w-full flex-col overflow-hidden md:h-[calc(100dvh-3.5rem)]">
       {/* Volledig ademende interactieve kaartcontainer */}
       <div className="relative flex-1 overflow-hidden">
         <CadastralMap
@@ -618,43 +613,28 @@ export function KaartExplorer() {
 
         {/* Zwevende feedback-toast wanneer SelectionPanel niet open is */}
         {!hasParcelPanel && actionFeedback && (
-          <div className="pointer-events-none absolute top-4 left-1/2 z-30 -translate-x-1/2">
-            <div
-              className={cn(
-                "pointer-events-auto flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium shadow-md backdrop-blur-md",
-                actionFeedback.type === "success"
-                  ? "border-emerald-200 bg-white/95 text-emerald-900"
-                  : "border-red-200 bg-white/95 text-red-800"
-              )}
-            >
-              {actionFeedback.type === "error" ? (
-                <AlertTriangle className="h-3.5 w-3.5 text-red-500" />
-              ) : (
-                <Check className="h-3.5 w-3.5 text-emerald-600" />
-              )}
-              <span>{actionFeedback.message}</span>
-              <button
-                type="button"
-                onClick={() => setActionFeedback(null)}
-                className="ml-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
+          <div className="pointer-events-none absolute top-16 left-1/2 z-30 w-[min(92%,420px)] -translate-x-1/2 md:top-4 md:w-auto">
+            <FeedbackBanner
+              type={actionFeedback.type}
+              message={actionFeedback.message}
+              variant="toast"
+              onDismiss={() => setActionFeedback(null)}
+              className="pointer-events-auto"
+            />
           </div>
         )}
 
-        {/* Bovenste rustige bedieningslaag */}
-        <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-3">
-          {/* Links: Hiërarchische zoekbalk (Stad -> Wijk -> Buurt -> PC4 -> PC6 -> Adres) */}
-          <div className="pointer-events-auto relative z-30 w-full max-w-[400px]">
+        {/* Bovenste bedieningslaag: mobiel gestapeld (full-width zoekbalk + compacte pill), desktop links/rechts */}
+        <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-2 md:flex-row md:items-start md:justify-between md:gap-3">
+          {/* Links / Boven: Hiërarchische zoekbalk */}
+          <div className="pointer-events-auto relative z-30 w-full md:max-w-[400px]">
             <AddressSearch
               onSelectLocation={handleSelectLocation}
               onSelectArea={handleSelectArea}
             />
           </div>
 
-          {/* Rechts: Geünificeerde 2-actie control pill + Gebieds- of Perceelpaneel */}
+          {/* Rechts: Geünificeerde 2-actie control pill + ResponsiveSheet (Bottom Sheet op mobiel, kaart op desktop) */}
           <div className="flex flex-col items-end gap-2.5">
             <div
               role="group"
@@ -670,7 +650,7 @@ export function KaartExplorer() {
                 aria-pressed={interactionMode === "box"}
                 title="Sleep een kader om meerdere percelen tegelijk te selecteren"
                 className={cn(
-                  "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all cursor-pointer",
+                  "flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all cursor-pointer sm:px-3 md:min-h-[30px]",
                   interactionMode === "box"
                     ? "bg-slate-900 text-white"
                     : "text-slate-600 hover:bg-slate-100 hover:text-slate-950"
@@ -691,7 +671,7 @@ export function KaartExplorer() {
                 aria-pressed={basemapMode === "luchtfoto"}
                 title="Wissel tussen kaart en luchtfoto"
                 className={cn(
-                  "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all cursor-pointer",
+                  "flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all cursor-pointer sm:px-3 md:min-h-[30px]",
                   basemapMode === "luchtfoto"
                     ? "bg-slate-900 text-white"
                     : "text-slate-600 hover:bg-slate-100 hover:text-slate-950"
@@ -742,16 +722,8 @@ export function KaartExplorer() {
         </div>
       </div>
 
-      {/* Rustige juridische onafhankelijkheids-disclaimer */}
-      <footer className="flex shrink-0 items-center justify-between gap-4 border-t border-slate-100 bg-white px-4 py-1.5 text-[11px] text-slate-400 sm:px-6">
-        <span>
-          KoopsomRadar is een onafhankelijke commerciële dienst en maakt geen
-          onderdeel uit van het Kadaster.
-        </span>
-        <span className="hidden md:inline">
-          AVG-compliant · Geen weergave van eigenaarsnamen
-        </span>
-      </footer>
+      {/* Centrale juridische onafhankelijkheids-disclaimer */}
+      <LegalFooter variant="bar" />
     </div>
   );
 }

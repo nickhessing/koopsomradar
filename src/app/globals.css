@@ -21,9 +21,21 @@ body {
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
 }
 
-/* Subtiele scrollbars voor lange portefeuillelijsten */
+/* Verberg scrollbars bij horizontale filter-tabs & subnav op mobiel */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Subtiele scrollbars voor lange portefeuillelijsten op desktop */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;

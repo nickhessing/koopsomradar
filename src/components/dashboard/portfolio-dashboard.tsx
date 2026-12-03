@@ -3,21 +3,19 @@
 import * as React from "react";
 import Link from "next/link";
 import {
-  AlertTriangle,
+  ArrowLeft,
   Building2,
-  Check,
   Download,
   Grid2x2,
   Hash,
   Layers,
+  List,
   Loader2,
   Lock,
   Map as MapIcon,
   Plus,
   Satellite,
-  Search,
   Trash2,
-  X,
 } from "lucide-react";
 import {
   CadastralMap,
@@ -42,10 +40,22 @@ import {
   useUnfollowParcelsMutation,
   useViewportParcelsQuery,
 } from "@/hooks/use-portfolio";
-import { Button } from "@/components/ui/button";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  FeedbackBanner,
+  FilterPills,
+  IconButton,
+  LegalFooter,
+  SearchInput,
+  SegmentedControl,
+  StatusDot,
+} from "@/components/ui";
 import { cn, formatDutchDate, formatEuroFromCents } from "@/lib/utils";
 
 type FilterTab = "all" | "areas" | "mutations" | "unlocked" | "locked";
+type MobileView = "list" | "map";
 
 function AreaLevelIcon({ level }: { level: AreaLevel }) {
   const cls = "h-3.5 w-3.5 shrink-0 text-blue-600";
@@ -66,6 +76,7 @@ function AreaLevelIcon({ level }: { level: AreaLevel }) {
 export function PortfolioDashboard() {
   const mapRef = React.useRef<CadastralMapHandle>(null);
 
+  const [mobileView, setMobileView] = React.useState<MobileView>("list");
   const [basemapMode, setBasemapMode] = React.useState<BasemapMode>("brt");
   const [viewportBBox, setViewportBBox] = React.useState<ViewportBBox3857 | null>(
     null
@@ -288,35 +299,86 @@ export function PortfolioDashboard() {
   const handleFocusParcel = React.useCallback((parcel: PortfolioParcelItem) => {
     setFocusedAreaCode(null);
     setFocusedCode(parcel.kadastraleAanduiding);
-    mapRef.current?.flyTo(parcel.centroidLngLat, 18.2);
+    setMobileView("map");
+    window.setTimeout(() => {
+      mapRef.current?.flyTo(parcel.centroidLngLat, 18.2);
+    }, 60);
   }, []);
 
   const handleFocusArea = React.useCallback((area: FollowedAreaItem) => {
     setFocusedCode(null);
     setFocusedAreaCode(area.areaCode);
-    mapRef.current?.fitBounds(area.bbox, {
-      top: 64,
-      bottom: 84,
-      left: 48,
-      right: 64,
-    });
+    setMobileView("map");
+    window.setTimeout(() => {
+      mapRef.current?.fitBounds(area.bbox, {
+        top: 64,
+        bottom: 84,
+        left: 32,
+        right: 32,
+      });
+    }, 60);
   }, []);
 
   const isEmpty = filteredAreas.length === 0 && filteredParcels.length === 0;
 
   return (
-    <div className="flex h-[calc(100vh-3.5rem)] w-full flex-col overflow-hidden bg-white">
+    <div className="flex h-[calc(100dvh-3.5rem-4rem-env(safe-area-inset-bottom))] w-full flex-col overflow-hidden bg-white md:h-[calc(100dvh-3.5rem)]">
       <DashboardSubnav />
 
-      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-        {/* LINKERKOLOM: Rustige, overzichtelijke portefeuillelijst */}
+      {/* Mobiele & Tablet Lijst | Kaart switcher (< lg) */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-100 bg-white px-4 py-2 lg:hidden">
+        <SegmentedControl<MobileView>
+          ariaLabel="Portefeuille weergave"
+          value={mobileView}
+          onChange={setMobileView}
+          className="w-full max-w-[240px]"
+          options={[
+            {
+              id: "list",
+              label: "Lijst",
+              count: stats.total + stats.areas,
+              icon: <List className="h-3.5 w-3.5" strokeWidth={1.75} />,
+            },
+            {
+              id: "map",
+              label: "Kaart",
+              icon: <MapIcon className="h-3.5 w-3.5" strokeWidth={1.75} />,
+            },
+          ]}
+        />
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            aria-label="Exporteer naar CSV"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <span className="hidden sm:inline">CSV</span>
+          </button>
+          <Link
+            href="/"
+            className="inline-flex h-9 items-center gap-1 rounded-xl bg-slate-900 px-3 text-xs font-medium text-white transition-colors hover:bg-slate-800"
+          >
+            <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+            Kaart
+          </Link>
+        </div>
+      </div>
+
+      <div className="relative flex min-h-0 flex-1 flex-col lg:flex-row">
+        {/* LINKERKOLOM: Portefeuillelijst (mobiel full-height als 'list' actief, desktop 396px split) */}
         <section
           aria-label="Gevolgde gebieden en percelen portefeuille"
-          className="flex h-[46%] w-full shrink-0 flex-col border-b border-slate-200/80 bg-white lg:h-full lg:w-[396px] lg:border-r lg:border-b-0"
+          className={cn(
+            "min-h-0 w-full flex-col bg-white lg:flex lg:h-full lg:w-[396px] lg:shrink-0 lg:border-r lg:border-slate-200/80",
+            mobileView === "list" ? "flex flex-1" : "hidden"
+          )}
         >
           {/* Header + Zoekveld + Filter tabs */}
-          <div className="border-b border-slate-100 px-4 pt-4 pb-3">
-            <div className="flex items-center justify-between gap-2">
+          <div className="border-b border-slate-100 px-4 pt-3.5 pb-3 lg:pt-4">
+            <div className="hidden items-center justify-between gap-2 lg:flex">
               <div className="flex items-baseline gap-2">
                 <h1 className="text-[15px] font-semibold tracking-tight text-slate-900">
                   Portefeuille
@@ -347,72 +409,33 @@ export function PortfolioDashboard() {
               </div>
             </div>
 
-            {/* Zoekveld */}
-            <div className="relative mt-3">
-              <Search
-                className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
-                strokeWidth={1.75}
-              />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Zoek stad, wijk, postcode of adres..."
-                className="h-9 w-full rounded-xl border border-slate-200/80 bg-slate-50/70 pr-8 pl-8.5 text-xs text-slate-900 placeholder:text-slate-400 transition-colors focus:border-slate-300 focus:bg-white focus:outline-none"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery("")}
-                  aria-label="Zoekfilter wissen"
-                  className="absolute top-1/2 right-2.5 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" strokeWidth={1.75} />
-                </button>
-              )}
-            </div>
+            {/* Centrale SearchInput */}
+            <SearchInput
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder="Zoek stad, wijk, postcode of adres..."
+              className="lg:mt-3"
+            />
 
-            {/* Geünificeerde filter tabs incl. Gebieden */}
-            <div className="mt-3 flex items-center gap-1 overflow-x-auto">
-              {(
-                [
-                  { id: "all", label: "Alle", count: stats.total + stats.areas },
-                  { id: "areas", label: "Gebieden", count: stats.areas },
-                  { id: "mutations", label: "Mutaties", count: stats.mutations },
-                  { id: "unlocked", label: "Ontgrendeld", count: stats.unlocked },
-                  { id: "locked", label: "Gevolgd", count: stats.locked },
-                ] as const
-              ).map((tab) => {
-                const active = filterTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setFilterTab(tab.id)}
-                    className={cn(
-                      "inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
-                      active
-                        ? "bg-slate-900 text-white"
-                        : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                    )}
-                  >
-                    <span>{tab.label}</span>
-                    <span
-                      className={cn(
-                        "font-mono text-[10px] tabular-nums",
-                        active
-                          ? "text-slate-300"
-                          : tab.id === "mutations" && tab.count > 0
-                            ? "font-semibold text-amber-600"
-                            : "text-slate-400"
-                      )}
-                    >
-                      {tab.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            {/* Centrale FilterPills */}
+            <FilterPills<FilterTab>
+              ariaLabel="Filter portefeuille"
+              value={filterTab}
+              onChange={setFilterTab}
+              className="mt-3"
+              options={[
+                { id: "all", label: "Alle", count: stats.total + stats.areas },
+                { id: "areas", label: "Gebieden", count: stats.areas },
+                {
+                  id: "mutations",
+                  label: "Mutaties",
+                  count: stats.mutations,
+                  accent: "amber",
+                },
+                { id: "unlocked", label: "Ontgrendeld", count: stats.unlocked },
+                { id: "locked", label: "Gevolgd", count: stats.locked },
+              ]}
+            />
 
             {unlockableFiltered.length > 0 && (
               <div className="mt-2.5 flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
@@ -440,30 +463,12 @@ export function PortfolioDashboard() {
 
           {/* Feedback banner */}
           {feedback && (
-            <div
-              className={cn(
-                "flex items-start justify-between gap-2 border-b px-4 py-2.5 text-xs",
-                feedback.type === "success"
-                  ? "border-emerald-100 bg-emerald-50/80 text-emerald-900"
-                  : "border-red-100 bg-red-50/80 text-red-800"
-              )}
-            >
-              <div className="flex items-start gap-2">
-                {feedback.type === "error" ? (
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
-                ) : (
-                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                )}
-                <span>{feedback.message}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setFeedback(null)}
-                className="opacity-60 hover:opacity-100 cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            <FeedbackBanner
+              type={feedback.type}
+              message={feedback.message}
+              variant="inline"
+              onDismiss={() => setFeedback(null)}
+            />
           )}
 
           {/* Scrollbare Portefeuillelijst (Gebieden + Percelen) */}
@@ -474,23 +479,25 @@ export function PortfolioDashboard() {
                 Laden...
               </div>
             ) : isEmpty ? (
-              <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-                <p className="text-sm font-medium text-slate-800">
-                  {filterTab === "areas"
+              <EmptyState
+                title={
+                  filterTab === "areas"
                     ? "Nog geen gevolgde gebieden"
-                    : "Geen percelen gevonden"}
-                </p>
-                <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                  {filterTab === "areas"
+                    : "Geen percelen gevonden"
+                }
+                description={
+                  filterTab === "areas"
                     ? "Zoek op de kaart een stad, wijk, buurt, PC4 of PC6 en klik op Volg gebied."
-                    : "Selecteer percelen of gebieden op de kaart om ze hier te volgen."}
-                </p>
-                <Link href="/" className="mt-4">
-                  <Button variant="primary" size="sm">
-                    Open kaart
-                  </Button>
-                </Link>
-              </div>
+                    : "Selecteer percelen of gebieden op de kaart om ze hier te volgen."
+                }
+                action={
+                  <Link href="/">
+                    <Button variant="primary" size="sm">
+                      Open kaart
+                    </Button>
+                  </Link>
+                }
+              />
             ) : (
               <div>
                 {/* Gevolgde Gebieden (Stad, Wijk, Buurt, PC4, PC6) */}
@@ -509,7 +516,7 @@ export function PortfolioDashboard() {
                           <li
                             key={area.areaCode}
                             className={cn(
-                              "group flex items-start justify-between gap-3 px-4 py-3 transition-colors",
+                              "group flex items-start justify-between gap-3 px-4 py-3.5 transition-colors",
                               isFocused ? "bg-slate-50" : "hover:bg-slate-50/70"
                             )}
                           >
@@ -523,9 +530,7 @@ export function PortfolioDashboard() {
                                 <span className="truncate text-[13px] font-medium text-slate-900">
                                   {area.name}
                                 </span>
-                                <span className="shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
-                                  {levelMeta.shortLabel}
-                                </span>
+                                <Badge>{levelMeta.shortLabel}</Badge>
                               </div>
                               <div className="mt-0.5 flex flex-wrap items-center gap-x-2 pl-5.5 text-[11px] text-slate-400">
                                 <span className="truncate">{area.subtitle}</span>
@@ -543,14 +548,14 @@ export function PortfolioDashboard() {
                               </div>
                             </button>
 
-                            <button
-                              type="button"
+                            <IconButton
+                              tone="danger"
                               onClick={() => handleUnfollowArea(area.areaCode)}
                               title="Gebied niet meer volgen"
-                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-300 opacity-0 transition-all group-hover:opacity-100 hover:bg-red-50 hover:text-red-600 focus:opacity-100 cursor-pointer"
+                              className="md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
                             >
                               <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                            </button>
+                            </IconButton>
                           </li>
                         );
                       })}
@@ -573,6 +578,11 @@ export function PortfolioDashboard() {
                         const needsUnlock =
                           parcel.unlockedKoopsomCents == null ||
                           parcel.hasUnreadMutation;
+                        const dotTone = parcel.hasUnreadMutation
+                          ? "mutation"
+                          : parcel.unlockedKoopsomCents != null
+                            ? "unlocked"
+                            : "followed";
 
                         return (
                           <li
@@ -592,16 +602,7 @@ export function PortfolioDashboard() {
                               className="min-w-0 flex-1 text-left cursor-pointer"
                             >
                               <div className="flex items-center gap-2">
-                                <span
-                                  className={cn(
-                                    "h-2 w-2 shrink-0 rounded-full",
-                                    parcel.hasUnreadMutation
-                                      ? "bg-amber-500"
-                                      : parcel.unlockedKoopsomCents != null
-                                        ? "bg-emerald-600"
-                                        : "bg-blue-600"
-                                  )}
-                                />
+                                <StatusDot tone={dotTone} />
                                 <span className="truncate text-[13px] font-medium text-slate-900">
                                   {parcel.bagAdres ?? parcel.kadastraleAanduiding}
                                 </span>
@@ -645,7 +646,7 @@ export function PortfolioDashboard() {
                                   disabled={bulkUnlockMutation.isPending}
                                   onClick={() => handleUnlockItems([parcel])}
                                   className={cn(
-                                    "inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer",
+                                    "inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer md:h-7",
                                     parcel.hasUnreadMutation
                                       ? "bg-amber-600 text-white hover:bg-amber-700"
                                       : "border border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800"
@@ -656,19 +657,19 @@ export function PortfolioDashboard() {
                                 </button>
                               ) : null}
 
-                              <button
-                                type="button"
+                              <IconButton
+                                tone="danger"
                                 onClick={() =>
                                   handleUnfollow(parcel.kadastraleAanduiding)
                                 }
                                 title="Stoppen met volgen"
-                                className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-300 opacity-0 transition-all group-hover:opacity-100 hover:bg-red-50 hover:text-red-600 focus:opacity-100 cursor-pointer"
+                                className="md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
                               >
                                 <Trash2
                                   className="h-3.5 w-3.5"
                                   strokeWidth={1.75}
                                 />
-                              </button>
+                              </IconButton>
                             </div>
                           </li>
                         );
@@ -681,10 +682,13 @@ export function PortfolioDashboard() {
           </div>
         </section>
 
-        {/* RECHTERKOLOM: Rustige GPU Portefeuillekaart incl. Gebiedsgrenzen */}
+        {/* RECHTERKOLOM: GPU Portefeuillekaart (altijd gemount voor snelle mobiele switch) */}
         <section
           aria-label="Portefeuillekaart"
-          className="relative min-h-0 flex-1 overflow-hidden"
+          className={cn(
+            "relative min-h-0 flex-1 overflow-hidden",
+            mobileView === "map" ? "block" : "hidden lg:block"
+          )}
         >
           <CadastralMap
             ref={mapRef}
@@ -702,8 +706,19 @@ export function PortfolioDashboard() {
             onOneClickUnlockMutation={(parcel) => handleUnlockItems([parcel])}
           />
 
-          {/* Enkele rustige Luchtfoto-toggle rechtsboven */}
-          <div className="pointer-events-none absolute top-3 right-3 z-20">
+          {/* Bovenbalk op de kaart: mobiel '← Lijst' knop links + 'Luchtfoto' rechts */}
+          <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setMobileView("list")}
+              className="pointer-events-auto inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/95 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-[0_4px_20px_rgba(15,23,42,0.08)] backdrop-blur-md transition-colors hover:text-slate-950 lg:hidden cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
+              Lijst
+            </button>
+
+            <div className="hidden lg:block" />
+
             <button
               type="button"
               id="dashboard-basemap-luchtfoto"
@@ -712,7 +727,7 @@ export function PortfolioDashboard() {
               }
               aria-pressed={basemapMode === "luchtfoto"}
               className={cn(
-                "pointer-events-auto flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium shadow-[0_4px_20px_rgba(15,23,42,0.08)] backdrop-blur-md transition-all cursor-pointer",
+                "pointer-events-auto flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium shadow-[0_4px_20px_rgba(15,23,42,0.08)] backdrop-blur-md transition-all cursor-pointer",
                 basemapMode === "luchtfoto"
                   ? "border-slate-900 bg-slate-900 text-white"
                   : "border-slate-200/80 bg-white/95 text-slate-700 hover:bg-white hover:text-slate-950"
@@ -725,16 +740,8 @@ export function PortfolioDashboard() {
         </section>
       </div>
 
-      {/* Rustige juridische onafhankelijkheids-disclaimer */}
-      <footer className="flex shrink-0 items-center justify-between gap-4 border-t border-slate-100 bg-white px-4 py-1.5 text-[11px] text-slate-400 sm:px-6">
-        <span>
-          KoopsomRadar is een onafhankelijke commerciële dienst en maakt geen
-          onderdeel uit van het Kadaster.
-        </span>
-        <span className="hidden md:inline">
-          AVG-compliant · Geen weergave van eigenaarsnamen
-        </span>
-      </footer>
+      {/* Centrale juridische onafhankelijkheids-disclaimer */}
+      <LegalFooter variant="bar" />
     </div>
   );
 }

@@ -3,7 +3,6 @@
 import * as React from "react";
 import Link from "next/link";
 import {
-  AlertTriangle,
   Bell,
   BellRing,
   Check,
@@ -16,12 +15,17 @@ import {
 import type { PdokLookupDoc, SelectedParcel } from "@/lib/pdok/types";
 import type { PortfolioParcelItem } from "@/lib/data/types";
 import {
-  cn,
   formatAreaM2,
   formatDutchDate,
   formatEuroFromCents,
 } from "@/lib/utils";
-import { Button } from "@/components/ui/button";
+import {
+  Button,
+  FeedbackBanner,
+  IconButton,
+  ResponsiveSheet,
+  StatusDot,
+} from "@/components/ui";
 
 interface SelectionPanelProps {
   selectedParcels: SelectedParcel[];
@@ -88,12 +92,9 @@ export function SelectionPanel({
   }
 
   return (
-    <aside
-      aria-label="Geselecteerde percelen"
-      className="pointer-events-auto flex max-h-[calc(100vh-15.5rem)] w-[348px] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white/96 shadow-[0_12px_40px_rgba(15,23,42,0.12)] backdrop-blur-md"
-    >
+    <ResponsiveSheet ariaLabel="Geselecteerde percelen">
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+      <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5 md:py-3">
         <div className="min-w-0">
           <h2 className="text-[13px] font-semibold tracking-tight text-slate-900">
             {selectedParcels.length > 0
@@ -109,18 +110,16 @@ export function SelectionPanel({
           )}
         </div>
 
-        <button
-          type="button"
+        <IconButton
           onClick={() => {
             onClearAll();
             onDismissLookup();
           }}
           aria-label="Selectie sluiten"
           title="Sluiten"
-          className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
         >
           <X className="h-4 w-4" strokeWidth={1.75} />
-        </button>
+        </IconButton>
       </div>
 
       {/* Actief gezocht BAG-adres */}
@@ -143,53 +142,24 @@ export function SelectionPanel({
             </div>
           </div>
           {selectedParcels.length > 0 && (
-            <button
-              type="button"
-              onClick={onDismissLookup}
-              aria-label="Adres verbergen"
-              className="rounded p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-            >
+            <IconButton onClick={onDismissLookup} aria-label="Adres verbergen">
               <X className="h-3.5 w-3.5" strokeWidth={1.75} />
-            </button>
+            </IconButton>
           )}
         </div>
       )}
 
       {/* Feedback banner */}
       {actionFeedback && (
-        <div
-          className={cn(
-            "flex items-start justify-between gap-2 border-b px-4 py-2.5 text-xs",
-            actionFeedback.type === "success"
-              ? "border-emerald-100 bg-emerald-50/80 text-emerald-900"
-              : "border-red-100 bg-red-50/80 text-red-800"
-          )}
-        >
-          <div className="flex items-start gap-2 leading-snug">
-            {actionFeedback.type === "error" ? (
-              <AlertTriangle
-                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600"
-                strokeWidth={1.75}
-              />
-            ) : (
-              <Check
-                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600"
-                strokeWidth={2}
-              />
-            )}
-            <span>{actionFeedback.message}</span>
-          </div>
-          <button
-            type="button"
-            onClick={onDismissFeedback}
-            className="rounded p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
-          >
-            <X className="h-3 w-3" strokeWidth={1.75} />
-          </button>
-        </div>
+        <FeedbackBanner
+          type={actionFeedback.type}
+          message={actionFeedback.message}
+          variant="inline"
+          onDismiss={onDismissFeedback}
+        />
       )}
 
-      {/* Lijst met geselecteerde percelen (rustige divider-rijen) */}
+      {/* Lijst met geselecteerde percelen */}
       {selectedParcels.length > 0 && (
         <div className="flex-1 overflow-y-auto">
           <ul className="divide-y divide-slate-100">
@@ -200,6 +170,14 @@ export function SelectionPanel({
               const unlockedDate = portfolioEntry?.unlockedTransactiedatum ?? null;
               const hasMutation = portfolioEntry?.hasUnreadMutation ?? false;
               const bagAddress = parcel.bagAdres ?? portfolioEntry?.bagAdres;
+
+              const dotTone = hasMutation
+                ? "mutation"
+                : unlockedCents != null
+                  ? "unlocked"
+                  : isFollowed
+                    ? "followed"
+                    : "neutral";
 
               return (
                 <li
@@ -212,18 +190,7 @@ export function SelectionPanel({
                     className="min-w-0 flex-1 text-left cursor-pointer"
                   >
                     <div className="flex items-center gap-2">
-                      <span
-                        className={cn(
-                          "h-2 w-2 shrink-0 rounded-full",
-                          hasMutation
-                            ? "bg-amber-500"
-                            : unlockedCents != null
-                              ? "bg-emerald-600"
-                              : isFollowed
-                                ? "bg-blue-600"
-                                : "bg-slate-300"
-                        )}
-                      />
+                      <StatusDot tone={dotTone} />
                       <span className="truncate text-[13px] font-medium text-slate-900">
                         {bagAddress ?? parcel.kadastraleAanduiding}
                       </span>
@@ -260,31 +227,26 @@ export function SelectionPanel({
                   </button>
 
                   <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
-                    <button
-                      type="button"
+                    <IconButton
+                      tone={isFollowed ? "active" : "neutral"}
                       onClick={() => onToggleFollowSingle(parcel)}
-                      title={isFollowed ? "Stoppen met volgen" : "Volg dit perceel"}
-                      className={cn(
-                        "flex h-7 w-7 items-center justify-center rounded-lg transition-colors cursor-pointer",
-                        isFollowed
-                          ? "text-blue-600 hover:bg-blue-50"
-                          : "text-slate-300 hover:bg-slate-100 hover:text-slate-600"
-                      )}
+                      title={
+                        isFollowed ? "Stoppen met volgen" : "Volg dit perceel"
+                      }
                     >
                       {isFollowed ? (
                         <BellRing className="h-3.5 w-3.5" strokeWidth={1.75} />
                       ) : (
                         <Bell className="h-3.5 w-3.5" strokeWidth={1.75} />
                       )}
-                    </button>
-                    <button
-                      type="button"
+                    </IconButton>
+                    <IconButton
                       onClick={() => onRemoveParcel(parcel.kadastraleAanduiding)}
                       title="Verwijder uit selectie"
-                      className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-300 opacity-0 transition-all group-hover:opacity-100 hover:bg-slate-100 hover:text-slate-600 focus:opacity-100 cursor-pointer"
+                      className="md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
                     >
                       <X className="h-3.5 w-3.5" strokeWidth={1.75} />
-                    </button>
+                    </IconButton>
                   </div>
                 </li>
               );
@@ -304,7 +266,7 @@ export function SelectionPanel({
               size="sm"
               disabled={isFollowPending}
               onClick={onToggleFollowAll}
-              className="h-9 w-full rounded-xl"
+              className="w-full"
             >
               {isFollowPending ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -323,7 +285,7 @@ export function SelectionPanel({
               size="sm"
               disabled={isUnlockPending || creditsRequired === 0}
               onClick={onBulkUnlockSelected}
-              className="h-9 w-full rounded-xl"
+              className="w-full"
             >
               {isUnlockPending ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -348,6 +310,6 @@ export function SelectionPanel({
           )}
         </div>
       )}
-    </aside>
+    </ResponsiveSheet>
   );
 }

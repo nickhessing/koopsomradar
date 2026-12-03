@@ -76,7 +76,10 @@ export function Navbar() {
             </span>
           </Link>
 
-          <nav aria-label="Hoofdnavigatie" className="flex items-center gap-1">
+          <nav
+            aria-label="Hoofdnavigatie"
+            className="hidden items-center gap-1 md:flex"
+          >
             {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
               const active =
                 href === "/dashboard"
@@ -100,7 +103,7 @@ export function Navbar() {
                     )}
                     strokeWidth={1.8}
                   />
-                  <span className="hidden sm:inline">{label}</span>
+                  <span>{label}</span>
                   {href === "/dashboard" && unreadCount > 0 && (
                     <span
                       title={`${unreadCount} nieuwe kadastrale mutatie(s)`}
@@ -118,13 +121,16 @@ export function Navbar() {
 
           <Link
             href="/prijzen"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200/90 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200/90 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 sm:px-3"
           >
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-            <span className="tabular-nums font-semibold text-slate-900">
+            <span className="font-semibold text-slate-900 tabular-nums">
               {creditsBalance != null ? creditsBalance : "—"}
             </span>
-            <span className="text-slate-500">credits</span>
+            <span className="text-slate-500">
+              <span className="sm:hidden">cr</span>
+              <span className="hidden sm:inline">credits</span>
+            </span>
           </Link>
         </div>
       </div>

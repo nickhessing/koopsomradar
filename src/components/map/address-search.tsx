@@ -355,7 +355,7 @@ export function AddressSearch({
   };
 
   return (
-    <div ref={containerRef} className="relative w-full max-w-[400px]">
+    <div ref={containerRef} className="relative w-full md:max-w-[400px]">
       <div
         className={cn(
           "flex h-11 items-center gap-2.5 rounded-xl border bg-white/95 px-3.5 shadow-[0_4px_24px_rgba(15,23,42,0.08)] backdrop-blur-md transition-all",
@@ -399,7 +399,7 @@ export function AddressSearch({
           onFocus={() => setIsOpen(true)}
           onKeyDown={handleKeyDown}
           placeholder="Zoek stad, wijk, postcode of adres..."
-          className="h-full w-full bg-transparent text-[13px] text-slate-900 placeholder:text-slate-400 focus:outline-none"
+          className="h-full w-full bg-transparent text-[16px] text-slate-900 placeholder:text-slate-400 focus:outline-none md:text-[13px]"
         />
 
         {inputValue ? (
@@ -407,12 +407,12 @@ export function AddressSearch({
             type="button"
             onClick={handleClear}
             aria-label="Zoekveld wissen"
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 cursor-pointer md:h-6 md:w-6"
           >
-            <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <X className="h-4 w-4 md:h-3.5 md:w-3.5" strokeWidth={1.75} />
           </button>
         ) : (
-          <kbd className="hidden shrink-0 items-center rounded-md border border-slate-200/80 bg-slate-50/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-400 sm:inline-flex">
+          <kbd className="hidden shrink-0 items-center rounded-md border border-slate-200/80 bg-slate-50/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-400 md:inline-flex">
             ⌘K
           </kbd>
         )}
@@ -431,7 +431,7 @@ export function AddressSearch({
           className="absolute inset-x-0 top-full z-50 mt-1.5 overflow-hidden rounded-xl border border-slate-200/80 bg-white/98 shadow-[0_14px_40px_rgba(15,23,42,0.14)] backdrop-blur-md"
         >
           {/* Hiërarchie niveau-filter */}
-          <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-100 px-2.5 py-2">
+          <div className="no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-slate-100 px-2.5 py-2">
             {FILTER_TABS.map((tab) => {
               const active = levelFilter === tab.id;
               return (
