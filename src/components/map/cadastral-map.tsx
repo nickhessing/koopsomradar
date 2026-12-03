@@ -23,14 +23,17 @@ import {
   OVERVIEW_LAYER_IDS,
   OVERVIEW_SOURCE_ID,
   PRICE_COLOR_STOPS,
+  ensureAreaOverlayLayers,
   ensureBrkCadastralLayers,
   ensureOverviewLayers,
   loadBasemapStyle,
   parseBrkParcelFeature,
+  syncAreaOverlays,
   syncOverviewPoints,
   syncParcelSelectionLayers,
   type BasemapMode,
   type InteractionMode,
+  type MapAreaOverlayItem,
   type OverviewParcelPoint,
   type ParcelLayerVisualState,
 } from "@/lib/pdok/map-config";
@@ -46,6 +49,10 @@ import {
 
 export interface CadastralMapHandle {
   flyTo: (center: [number, number], zoom?: number) => void;
+  fitBounds: (
+    bbox: [number, number, number, number],
+    padding?: { top: number; bottom: number; left: number; right: number }
+  ) => void;
   zoomToParcelLevel: () => void;
 }
 
@@ -62,6 +69,8 @@ interface CadastralMapProps {
   portfolioLookup?: Record<string, PortfolioParcelItem>;
   /** Perceel-centroids voor GPU clustering & overzichtsweergave bij zoom < 17 */
   overviewPoints?: OverviewParcelPoint[];
+  /** Gebiedsgrenzen (steden, wijken, buurten, PC4, PC6) voor kaartweergave */
+  areaOverlays?: MapAreaOverlayItem[];
   /** Toon kaartlegenda (blauw / groenschaal / mutatie-pulse) */
   showLegend?: boolean;
   onToggleParcel?: (parcel: SelectedParcel, durationMs: number) => void;
@@ -96,6 +105,7 @@ interface HoveredClusterInfo {
 const EMPTY_PRICE_MAP: Record<string, number> = {};
 const EMPTY_PARCEL_RECORD: Record<string, PortfolioParcelItem> = {};
 const EMPTY_OVERVIEW_POINTS: OverviewParcelPoint[] = [];
+const EMPTY_AREA_OVERLAYS: MapAreaOverlayItem[] = [];
 
 function extractViewportBBox3857(map: MapLibreMap): ViewportBBox3857 {
   const bounds = map.getBounds();
@@ -120,6 +130,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       mutationParcels = EMPTY_PARCEL_RECORD,
       portfolioLookup = EMPTY_PARCEL_RECORD,
       overviewPoints = EMPTY_OVERVIEW_POINTS,
+      areaOverlays = EMPTY_AREA_OVERLAYS,
       showLegend = false,
       onToggleParcel,
       onSelectParcelsBatch,
@@ -151,6 +162,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     // Refs voor stabiele MapLibre callbacks zonder re-init
     const visualStateRef = React.useRef<ParcelLayerVisualState>(visualState);
     const overviewPointsRef = React.useRef<OverviewParcelPoint[]>(overviewPoints);
+    const areaOverlaysRef = React.useRef<MapAreaOverlayItem[]>(areaOverlays);
     const interactionModeRef = React.useRef<InteractionMode>(interactionMode);
     const basemapModeRef = React.useRef<BasemapMode>(basemapMode);
     const mutationParcelsRef = React.useRef(mutationParcels);
@@ -162,6 +174,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
 
     visualStateRef.current = visualState;
     overviewPointsRef.current = overviewPoints;
+    areaOverlaysRef.current = areaOverlays;
     interactionModeRef.current = interactionMode;
     basemapModeRef.current = basemapMode;
     mutationParcelsRef.current = mutationParcels;
@@ -193,6 +206,22 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
           curve: 1.3,
           essential: true,
         });
+      },
+      fitBounds: (bbox, padding) => {
+        const map = mapRef.current;
+        if (!map) return;
+        map.fitBounds(
+          [
+            [bbox[0], bbox[1]],
+            [bbox[2], bbox[3]],
+          ],
+          {
+            padding: padding ?? { top: 88, bottom: 88, left: 64, right: 390 },
+            maxZoom: 17.8,
+            duration: 750,
+            essential: true,
+          }
+        );
       },
       zoomToParcelLevel: () => {
         const map = mapRef.current;
@@ -270,6 +299,11 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               map,
               basemapModeRef.current,
               overviewPointsRef.current
+            );
+            ensureAreaOverlayLayers(
+              map,
+              basemapModeRef.current,
+              areaOverlaysRef.current
             );
             setIsStyleLoading(false);
             emitViewportDebounced(map, true);
@@ -567,9 +601,16 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     // Synchroniseer multi-zoom overzichtspunten & clusters (zoom < 17)
     React.useEffect(() => {
       const map = mapRef.current;
-      if (!map || !map.isStyleLoaded()) return;
+      if (!map) return;
       syncOverviewPoints(map, overviewPoints);
     }, [overviewPoints]);
+
+    // Synchroniseer gebiedsgrenzen (steden, wijken, buurten, PC4, PC6) op de GPU
+    React.useEffect(() => {
+      const map = mapRef.current;
+      if (!map) return;
+      syncAreaOverlays(map, areaOverlays);
+    }, [areaOverlays]);
 
     // 60fps GPU Pulse-animatie voor percelen met `has_unread_mutation = true` (zowel z >= 17 als z < 17!)
     React.useEffect(() => {

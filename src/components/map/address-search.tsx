@@ -4,7 +4,11 @@ import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Building2,
+  Grid2x2,
+  Hash,
+  Layers,
   Loader2,
+  Map as MapIcon,
   MapPin,
   Navigation,
   Search,
@@ -12,10 +16,20 @@ import {
 } from "lucide-react";
 import {
   fetchPdokLookup,
-  fetchPdokSuggestions,
   parseWktPoint,
 } from "@/lib/pdok/locatieserver";
-import type { PdokLookupDoc, PdokSuggestDoc } from "@/lib/pdok/types";
+import type { PdokLookupDoc } from "@/lib/pdok/types";
+import {
+  AREA_QUERY_KEYS,
+  fetchAreaLookup,
+  fetchAreaSearch,
+} from "@/hooks/use-areas";
+import type {
+  AreaDetails,
+  AreaLevel,
+  SearchLevelFilter,
+  UnifiedSearchResult,
+} from "@/lib/areas/types";
 import { cn } from "@/lib/utils";
 
 interface AddressSearchProps {
@@ -23,19 +37,120 @@ interface AddressSearchProps {
     lngLat: [number, number];
     lookup: PdokLookupDoc;
   }) => void;
+  onSelectArea: (area: AreaDetails) => void;
 }
 
-const TYPE_LABELS: Record<string, string> = {
-  adres: "Adres",
-  perceel: "Perceel",
-  postcode: "Postcode",
-  weg: "Straat",
-  woonplaats: "Plaats",
+const FILTER_TABS: Array<{ id: SearchLevelFilter; label: string }> = [
+  { id: "all", label: "Alles" },
+  { id: "gemeente", label: "Stad" },
+  { id: "wijk", label: "Wijk" },
+  { id: "buurt", label: "Buurt" },
+  { id: "postcode4", label: "PC4" },
+  { id: "postcode6", label: "PC6" },
+  { id: "adres", label: "Adres" },
+];
+
+const GROUP_LABELS: Record<UnifiedSearchResult["level"], string> = {
+  gemeente: "Steden & gemeenten",
+  wijk: "Wijken",
+  buurt: "Buurten",
+  postcode4: "Postcode 4",
+  postcode6: "Postcode 6",
+  weg: "Straten",
+  adres: "Adressen",
+  perceel: "Percelen",
 };
 
-export function AddressSearch({ onSelectLocation }: AddressSearchProps) {
+const LEVEL_ORDER: Record<UnifiedSearchResult["level"], number> = {
+  gemeente: 1,
+  wijk: 2,
+  buurt: 3,
+  postcode4: 4,
+  postcode6: 5,
+  weg: 6,
+  adres: 7,
+  perceel: 8,
+};
+
+const QUICK_EXAMPLES: UnifiedSearchResult[] = [
+  {
+    id: "area:gemeente:GM0363",
+    kind: "area",
+    level: "gemeente",
+    code: "GM0363",
+    title: "Amsterdam",
+    subtitle: "Stad / Gemeente · bekijk wijken",
+  },
+  {
+    id: "area:wijk:WK0363AB",
+    kind: "area",
+    level: "wijk",
+    code: "WK0363AB",
+    title: "Jordaan",
+    subtitle: "Wijk · Amsterdam",
+  },
+  {
+    id: "area:postcode4:PC4-1012",
+    kind: "area",
+    level: "postcode4",
+    code: "1012",
+    title: "Postcode 1012",
+    subtitle: "Postcode 4 · Amsterdam Centrum",
+  },
+  {
+    id: "area:postcode6:PC6-1012JS",
+    kind: "area",
+    level: "postcode6",
+    code: "1012JS",
+    title: "1012JS",
+    subtitle: "Postcode 6 · Dam, Amsterdam",
+  },
+];
+
+function LevelIcon({
+  level,
+  active,
+}: {
+  level: UnifiedSearchResult["level"];
+  active: boolean;
+}) {
+  const base = cn(
+    "h-3.5 w-3.5 shrink-0",
+    active ? "text-slate-900" : "text-slate-400"
+  );
+  switch (level) {
+    case "gemeente":
+      return <Building2 className={base} strokeWidth={1.75} />;
+    case "wijk":
+      return <MapIcon className={base} strokeWidth={1.75} />;
+    case "buurt":
+      return <Layers className={base} strokeWidth={1.75} />;
+    case "postcode4":
+      return <Grid2x2 className={base} strokeWidth={1.75} />;
+    case "postcode6":
+      return <Hash className={base} strokeWidth={1.75} />;
+    case "weg":
+      return <Navigation className={base} strokeWidth={1.75} />;
+    case "perceel":
+      return (
+        <Building2
+          className="h-3.5 w-3.5 shrink-0 text-emerald-600"
+          strokeWidth={1.75}
+        />
+      );
+    default:
+      return <MapPin className={base} strokeWidth={1.75} />;
+  }
+}
+
+export function AddressSearch({
+  onSelectLocation,
+  onSelectArea,
+}: AddressSearchProps) {
   const [inputValue, setInputValue] = React.useState("");
   const [debouncedQuery, setDebouncedQuery] = React.useState("");
+  const [levelFilter, setLevelFilter] =
+    React.useState<SearchLevelFilter>("all");
   const [isOpen, setIsOpen] = React.useState(false);
   const [activeIndex, setActiveIndex] = React.useState(-1);
   const [isLookingUp, setIsLookingUp] = React.useState(false);
@@ -45,31 +160,32 @@ export function AddressSearch({ onSelectLocation }: AddressSearchProps) {
   const inputRef = React.useRef<HTMLInputElement>(null);
   const lookupAbortRef = React.useRef<AbortController | null>(null);
 
-  // 120ms debounce voor razendsnelle type-ahead zonder overbodige calls
   React.useEffect(() => {
     const timer = window.setTimeout(() => {
       setDebouncedQuery(inputValue.trim());
-    }, 120);
+    }, 150);
     return () => window.clearTimeout(timer);
   }, [inputValue]);
 
-  // Globale sneltoets (Cmd/Ctrl + K) om direct te focussen op het zoekveld
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         inputRef.current?.focus();
         inputRef.current?.select();
+        setIsOpen(true);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // Klik buiten dropdown sluit resultatenlijst
   React.useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(e.target as Node)
+      ) {
         setIsOpen(false);
       }
     };
@@ -77,50 +193,104 @@ export function AddressSearch({ onSelectLocation }: AddressSearchProps) {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  // TanStack Query geeft automatisch een AbortSignal mee bij nieuwe keystrokes
   const {
-    data: suggestions = [],
+    data: rawResults = [],
     isFetching,
-    error: suggestError,
+    error: searchError,
   } = useQuery({
-    queryKey: ["pdok-suggest", debouncedQuery],
-    queryFn: ({ signal }) => fetchPdokSuggestions(debouncedQuery, signal),
+    queryKey: AREA_QUERY_KEYS.search(debouncedQuery, levelFilter),
+    queryFn: ({ signal }) =>
+      fetchAreaSearch(debouncedQuery, levelFilter, signal),
     enabled: debouncedQuery.length >= 2,
     staleTime: 5 * 60 * 1000,
     gcTime: 15 * 60 * 1000,
     placeholderData: (prev) => prev,
   });
 
+  // Sorteer en groepeer resultaten op officiële hiërarchievolgorde
+  const orderedResults = React.useMemo(() => {
+    if (debouncedQuery.length < 2) {
+      return levelFilter === "all"
+        ? QUICK_EXAMPLES
+        : QUICK_EXAMPLES.filter((e) => e.level === levelFilter);
+    }
+    return [...rawResults].sort(
+      (a, b) => LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level]
+    );
+  }, [rawResults, debouncedQuery, levelFilter]);
+
+  const groupedResults = React.useMemo(() => {
+    const groups: Array<{
+      level: UnifiedSearchResult["level"];
+      label: string;
+      items: Array<{ item: UnifiedSearchResult; flatIndex: number }>;
+    }> = [];
+
+    const byLevel = new Map<
+      UnifiedSearchResult["level"],
+      Array<{ item: UnifiedSearchResult; flatIndex: number }>
+    >();
+
+    orderedResults.forEach((item, flatIndex) => {
+      const list = byLevel.get(item.level) ?? [];
+      list.push({ item, flatIndex });
+      byLevel.set(item.level, list);
+    });
+
+    for (const [level, items] of byLevel.entries()) {
+      groups.push({
+        level,
+        label: GROUP_LABELS[level],
+        items,
+      });
+    }
+
+    return groups;
+  }, [orderedResults]);
+
   const clampedActiveIndex =
-    suggestions.length === 0
+    orderedResults.length === 0
       ? -1
-      : activeIndex >= 0 && activeIndex < suggestions.length
+      : activeIndex >= 0 && activeIndex < orderedResults.length
         ? activeIndex
         : 0;
 
-  const handleSelectSuggestion = React.useCallback(
-    async (doc: PdokSuggestDoc) => {
+  const handleSelectItem = React.useCallback(
+    async (item: UnifiedSearchResult) => {
       lookupAbortRef.current?.abort();
       const controller = new AbortController();
       lookupAbortRef.current = controller;
 
-      setInputValue(doc.weergavenaam);
+      setInputValue(item.title);
       setIsOpen(false);
       setLookupError(null);
       setIsLookingUp(true);
 
       try {
-        const lookup = await fetchPdokLookup(doc.id, controller.signal);
-        if (!lookup) {
-          setLookupError("Geen kadastrale locatie gevonden voor dit adres.");
-          return;
+        if (item.kind === "area") {
+          const area = await fetchAreaLookup(
+            item.level as AreaLevel,
+            item.code,
+            controller.signal
+          );
+          if (!area) {
+            setLookupError("Gebiedsgrenzen konden niet worden geladen.");
+            return;
+          }
+          onSelectArea(area);
+        } else if (item.pdokId) {
+          const lookup = await fetchPdokLookup(item.pdokId, controller.signal);
+          if (!lookup) {
+            setLookupError("Geen kadastrale locatie gevonden voor dit adres.");
+            return;
+          }
+          const lngLat = parseWktPoint(lookup.centroide_ll);
+          if (!lngLat) {
+            setLookupError("Coördinaten ontbreken in PDOK-resultaat.");
+            return;
+          }
+          onSelectLocation({ lngLat, lookup });
         }
-        const lngLat = parseWktPoint(lookup.centroide_ll);
-        if (!lngLat) {
-          setLookupError("Coördinaten ontbreken in PDOK-resultaat.");
-          return;
-        }
-        onSelectLocation({ lngLat, lookup });
       } catch (err) {
         if ((err as Error).name !== "AbortError") {
           setLookupError("Locatie ophalen mislukt. Probeer opnieuw.");
@@ -131,12 +301,12 @@ export function AddressSearch({ onSelectLocation }: AddressSearchProps) {
         }
       }
     },
-    [onSelectLocation]
+    [onSelectArea, onSelectLocation]
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (!isOpen && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
-      if (suggestions.length > 0) setIsOpen(true);
+      setIsOpen(true);
       return;
     }
 
@@ -144,23 +314,28 @@ export function AddressSearch({ onSelectLocation }: AddressSearchProps) {
       case "ArrowDown":
         e.preventDefault();
         setActiveIndex(
-          suggestions.length === 0
+          orderedResults.length === 0
             ? -1
-            : (clampedActiveIndex + 1) % suggestions.length
+            : (clampedActiveIndex + 1) % orderedResults.length
         );
         break;
       case "ArrowUp":
         e.preventDefault();
         setActiveIndex(
-          suggestions.length === 0
+          orderedResults.length === 0
             ? -1
-            : (clampedActiveIndex - 1 + suggestions.length) % suggestions.length
+            : (clampedActiveIndex - 1 + orderedResults.length) %
+                orderedResults.length
         );
         break;
       case "Enter":
-        if (isOpen && clampedActiveIndex >= 0 && suggestions[clampedActiveIndex]) {
+        if (
+          isOpen &&
+          clampedActiveIndex >= 0 &&
+          orderedResults[clampedActiveIndex]
+        ) {
           e.preventDefault();
-          void handleSelectSuggestion(suggestions[clampedActiveIndex]);
+          void handleSelectItem(orderedResults[clampedActiveIndex]);
         }
         break;
       case "Escape":
@@ -176,17 +351,11 @@ export function AddressSearch({ onSelectLocation }: AddressSearchProps) {
     setDebouncedQuery("");
     setActiveIndex(0);
     setLookupError(null);
-    setIsOpen(false);
     inputRef.current?.focus();
   };
 
-  const showDropdown =
-    isOpen &&
-    debouncedQuery.length >= 2 &&
-    (suggestions.length > 0 || isFetching || Boolean(suggestError));
-
   return (
-    <div ref={containerRef} className="relative w-full max-w-[380px]">
+    <div ref={containerRef} className="relative w-full max-w-[400px]">
       <div
         className={cn(
           "flex h-11 items-center gap-2.5 rounded-xl border bg-white/95 px-3.5 shadow-[0_4px_24px_rgba(15,23,42,0.08)] backdrop-blur-md transition-all",
@@ -213,7 +382,7 @@ export function AddressSearch({ onSelectLocation }: AddressSearchProps) {
           type="text"
           role="combobox"
           aria-autocomplete="list"
-          aria-expanded={showDropdown}
+          aria-expanded={isOpen}
           aria-controls="pdok-suggest-listbox"
           aria-activedescendant={
             clampedActiveIndex >= 0
@@ -227,11 +396,9 @@ export function AddressSearch({ onSelectLocation }: AddressSearchProps) {
             setLookupError(null);
             setIsOpen(true);
           }}
-          onFocus={() => {
-            if (inputValue.trim().length >= 2) setIsOpen(true);
-          }}
+          onFocus={() => setIsOpen(true)}
           onKeyDown={handleKeyDown}
-          placeholder="Zoek adres, postcode of perceel..."
+          placeholder="Zoek stad, wijk, postcode of adres..."
           className="h-full w-full bg-transparent text-[13px] text-slate-900 placeholder:text-slate-400 focus:outline-none"
         />
 
@@ -257,75 +424,113 @@ export function AddressSearch({ onSelectLocation }: AddressSearchProps) {
         </div>
       )}
 
-      {showDropdown && (
+      {isOpen && (
         <div
           id="pdok-suggest-listbox"
           role="listbox"
-          className="absolute inset-x-0 top-full z-50 mt-1.5 overflow-hidden rounded-xl border border-slate-200/80 bg-white/98 shadow-[0_12px_36px_rgba(15,23,42,0.12)] backdrop-blur-md"
+          className="absolute inset-x-0 top-full z-50 mt-1.5 overflow-hidden rounded-xl border border-slate-200/80 bg-white/98 shadow-[0_14px_40px_rgba(15,23,42,0.14)] backdrop-blur-md"
         >
-          {suggestError ? (
-            <div className="px-3.5 py-3 text-xs text-red-600">
-              Adreszoeker tijdelijk niet bereikbaar.
-            </div>
-          ) : suggestions.length === 0 ? (
-            <div className="px-3.5 py-3 text-xs text-slate-500">
-              {isFetching
-                ? "Zoeken..."
-                : `Geen resultaten voor "${debouncedQuery}".`}
-            </div>
-          ) : (
-            <ul className="max-h-72 divide-y divide-slate-100/80 overflow-y-auto py-1">
-              {suggestions.map((doc, idx) => {
-                const isActive = idx === clampedActiveIndex;
-                const typeLabel = TYPE_LABELS[doc.type] ?? doc.type;
-                return (
-                  <li
-                    key={doc.id}
-                    id={`pdok-option-${idx}`}
-                    role="option"
-                    aria-selected={isActive}
-                    onMouseEnter={() => setActiveIndex(idx)}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      void handleSelectSuggestion(doc);
-                    }}
-                    className={cn(
-                      "flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors",
-                      isActive ? "bg-slate-100/80" : "hover:bg-slate-50/80"
+          {/* Hiërarchie niveau-filter */}
+          <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-100 px-2.5 py-2">
+            {FILTER_TABS.map((tab) => {
+              const active = levelFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setLevelFilter(tab.id);
+                    setActiveIndex(0);
+                  }}
+                  className={cn(
+                    "shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                    active
+                      ? "bg-slate-900 text-white"
+                      : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                  )}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Gegroepeerde resultaten per CBS/BAG hiërarchieniveau */}
+          <div className="max-h-80 overflow-y-auto py-1">
+            {searchError ? (
+              <div className="px-3.5 py-4 text-xs text-red-600">
+                Zoekdienst tijdelijk niet bereikbaar.
+              </div>
+            ) : debouncedQuery.length >= 2 && orderedResults.length === 0 ? (
+              <div className="px-3.5 py-5 text-center text-xs text-slate-400">
+                {isFetching
+                  ? "Zoeken in CBS & Kadaster..."
+                  : `Geen resultaten voor "${debouncedQuery}".`}
+              </div>
+            ) : (
+              <>
+                {debouncedQuery.length < 2 && (
+                  <div className="px-3.5 pt-1.5 pb-1 text-[10px] font-medium tracking-wider text-slate-400 uppercase">
+                    Selecteer op gebiedsniveau
+                  </div>
+                )}
+
+                {groupedResults.map((group) => (
+                  <div key={group.level} className="pb-1 last:pb-0">
+                    {debouncedQuery.length >= 2 && (
+                      <div className="px-3.5 pt-2 pb-1 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                        {group.label}
+                      </div>
                     )}
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      {doc.type === "perceel" ? (
-                        <Building2
-                          className="h-3.5 w-3.5 shrink-0 text-emerald-600"
-                          strokeWidth={1.75}
-                        />
-                      ) : doc.type === "weg" ? (
-                        <Navigation
-                          className="h-3.5 w-3.5 shrink-0 text-slate-400"
-                          strokeWidth={1.75}
-                        />
-                      ) : (
-                        <MapPin
-                          className={cn(
-                            "h-3.5 w-3.5 shrink-0",
-                            isActive ? "text-slate-900" : "text-slate-400"
-                          )}
-                          strokeWidth={1.75}
-                        />
-                      )}
-                      <span className="truncate text-[13px] font-medium text-slate-800">
-                        {doc.weergavenaam}
-                      </span>
-                    </div>
-                    <span className="shrink-0 text-[11px] font-medium text-slate-400">
-                      {typeLabel}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+                    <ul>
+                      {group.items.map(({ item, flatIndex }) => {
+                        const isActive = flatIndex === clampedActiveIndex;
+                        return (
+                          <li
+                            key={item.id}
+                            id={`pdok-option-${flatIndex}`}
+                            role="option"
+                            aria-selected={isActive}
+                            onMouseEnter={() => setActiveIndex(flatIndex)}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              void handleSelectItem(item);
+                            }}
+                            className={cn(
+                              "flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2 text-left transition-colors",
+                              isActive ? "bg-slate-100/80" : "hover:bg-slate-50"
+                            )}
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <LevelIcon
+                                level={item.level}
+                                active={isActive}
+                              />
+                              <div className="min-w-0">
+                                <div className="truncate text-[13px] font-medium text-slate-900">
+                                  {item.title}
+                                </div>
+                                <div className="truncate text-[11px] text-slate-400">
+                                  {item.subtitle}
+                                </div>
+                              </div>
+                            </div>
+
+                            {item.woningvoorraad ? (
+                              <span className="shrink-0 font-mono text-[11px] text-slate-400 tabular-nums">
+                                {item.woningvoorraad.toLocaleString("nl-NL")} won.
+                              </span>
+                            ) : null}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
         </div>
       )}
     </div>

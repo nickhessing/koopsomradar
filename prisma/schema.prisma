@@ -54,6 +54,7 @@ model User {
   invoices           Invoice[]
   parcelUnlocks      UserParcelUnlock[]
   followedParcels    FollowedParcel[]
+  followedAreas      FollowedArea[]
   creditTransactions CreditTransaction[]
   notifications      Notification[]
 
@@ -195,4 +196,29 @@ model Notification {
 
   @@index([userId], map: "idx_notifications_user_id")
   @@map("notifications")
+}
+
+model FollowedArea {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  areaCode     String   @map("area_code")
+  areaLevel    String   @map("area_level")
+  name         String
+  subtitle     String   @default("")
+  parentCode   String?  @map("parent_code")
+  parentName   String?  @map("parent_name")
+  gemeenteCode String?  @map("gemeente_code")
+  gemeenteName String?  @map("gemeente_name")
+  centroidLng  Float    @map("centroid_lng")
+  centroidLat  Float    @map("centroid_lat")
+  bboxJson     Json     @map("bbox_json") @db.JsonB
+  geometryJson Json?    @map("geometry_json") @db.JsonB
+  statsJson    Json     @default("{}") @map("stats_json") @db.JsonB
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, areaCode], map: "uq_followed_areas_user_code")
+  @@index([userId], map: "idx_followed_areas_user_id")
+  @@map("followed_areas")
 }

@@ -90,7 +90,7 @@ export function SelectionPanel({
   return (
     <aside
       aria-label="Geselecteerde percelen"
-      className="pointer-events-auto flex max-h-[calc(100vh-10.5rem)] w-[348px] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white/96 shadow-[0_12px_40px_rgba(15,23,42,0.12)] backdrop-blur-md"
+      className="pointer-events-auto flex max-h-[calc(100vh-15.5rem)] w-[348px] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white/96 shadow-[0_12px_40px_rgba(15,23,42,0.12)] backdrop-blur-md"
     >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">

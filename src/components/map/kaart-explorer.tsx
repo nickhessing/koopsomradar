@@ -9,11 +9,27 @@ import {
   X,
 } from "lucide-react";
 import { AddressSearch } from "./address-search";
+import { AreaPanel } from "./area-panel";
 import { CadastralMap, type CadastralMapHandle } from "./cadastral-map";
 import { SelectionPanel } from "./selection-panel";
-import type { BasemapMode, InteractionMode } from "@/lib/pdok/map-config";
+import type {
+  BasemapMode,
+  InteractionMode,
+  MapAreaOverlayItem,
+} from "@/lib/pdok/map-config";
 import type { PdokLookupDoc, SelectedParcel } from "@/lib/pdok/types";
 import type { PortfolioParcelItem } from "@/lib/data/types";
+import type {
+  AreaChildItem,
+  AreaDetails,
+  AreaLevel,
+} from "@/lib/areas/types";
+import {
+  fetchAreaLookup,
+  useFollowAreaMutation,
+  useFollowedAreasQuery,
+  useUnfollowAreaMutation,
+} from "@/hooks/use-areas";
 import {
   useAccountQuery,
   useBulkUnlockMutation,
@@ -32,7 +48,11 @@ export function KaartExplorer() {
   const [selectedMap, setSelectedMap] = React.useState<Map<string, SelectedParcel>>(
     () => new Map()
   );
-  const [activeLookup, setActiveLookup] = React.useState<PdokLookupDoc | null>(null);
+  const [activeLookup, setActiveLookup] = React.useState<PdokLookupDoc | null>(
+    null
+  );
+  const [activeArea, setActiveArea] = React.useState<AreaDetails | null>(null);
+  const [isNavigatingArea, setIsNavigatingArea] = React.useState(false);
   const [actionFeedback, setActionFeedback] = React.useState<{
     type: "success" | "error";
     message: string;
@@ -40,14 +60,53 @@ export function KaartExplorer() {
 
   const { data: account } = useAccountQuery();
   const { data: portfolioData } = usePortfolioQuery();
+  const { data: followedAreasData } = useFollowedAreasQuery();
   const followMutation = useFollowParcelsMutation();
   const unfollowMutation = useUnfollowParcelsMutation();
   const bulkUnlockMutation = useBulkUnlockMutation();
+  const followAreaMutation = useFollowAreaMutation();
+  const unfollowAreaMutation = useUnfollowAreaMutation();
 
   // Lokale aanvulling voor direct op de kaart ontgrendelde (niet-gevolgde) percelen
   const [ephemeralUnlocks, setEphemeralUnlocks] = React.useState<
     Record<string, { koopsomCents: number; transactiedatum: string | null }>
   >({});
+
+  const followedAreas = React.useMemo(
+    () => followedAreasData?.areas ?? [],
+    [followedAreasData?.areas]
+  );
+
+  const followedAreaCodes = React.useMemo(
+    () => new Set(followedAreas.map((a) => a.areaCode)),
+    [followedAreas]
+  );
+
+  // Combineer gevolgde gebieden + het actief bekeken gebied voor GPU boundary rendering
+  const areaOverlays = React.useMemo<MapAreaOverlayItem[]>(() => {
+    const byCode = new Map<string, MapAreaOverlayItem>();
+    for (const a of followedAreas) {
+      byCode.set(a.areaCode, {
+        areaCode: a.areaCode,
+        name: a.name,
+        level: a.level,
+        geometry: a.geometry,
+        isFollowed: true,
+        isActive: activeArea?.areaCode === a.areaCode,
+      });
+    }
+    if (activeArea && activeArea.geometry) {
+      byCode.set(activeArea.areaCode, {
+        areaCode: activeArea.areaCode,
+        name: activeArea.name,
+        level: activeArea.level,
+        geometry: activeArea.geometry,
+        isFollowed: followedAreaCodes.has(activeArea.areaCode),
+        isActive: true,
+      });
+    }
+    return Array.from(byCode.values());
+  }, [followedAreas, activeArea, followedAreaCodes]);
 
   const portfolioByCode = React.useMemo(() => {
     const map: Record<string, PortfolioParcelItem> = {};
@@ -129,7 +188,6 @@ export function KaartExplorer() {
     [selectedMap]
   );
 
-  // Combineer gevolgde/ontgrendelde percelen + actieve selectie voor multi-zoom overzicht (z < 17)
   const overviewPoints = React.useMemo(() => {
     const byCode = new Map<
       string,
@@ -176,8 +234,124 @@ export function KaartExplorer() {
     return Array.from(byCode.values());
   }, [portfolioByCode, selectedParcels, selectedMap, followedIds]);
 
+  const handleSelectArea = React.useCallback((area: AreaDetails) => {
+    setActiveArea(area);
+    setActiveLookup(null);
+    setActionFeedback(null);
+    mapRef.current?.fitBounds(area.bbox);
+  }, []);
+
+  const handleNavigateToArea = React.useCallback(
+    async (level: AreaLevel, code: string) => {
+      setIsNavigatingArea(true);
+      try {
+        const nextArea = await fetchAreaLookup(level, code);
+        if (nextArea) {
+          setActiveArea(nextArea);
+          mapRef.current?.fitBounds(nextArea.bbox);
+        }
+      } finally {
+        setIsNavigatingArea(false);
+      }
+    },
+    []
+  );
+
+  const handleToggleFollowArea = React.useCallback(
+    (area: AreaDetails) => {
+      setActionFeedback(null);
+      if (followedAreaCodes.has(area.areaCode)) {
+        unfollowAreaMutation.mutate(area.areaCode, {
+          onSuccess: () => {
+            setActionFeedback({
+              type: "success",
+              message: `${area.name} niet meer gevolgd.`,
+            });
+          },
+          onError: (err) =>
+            setActionFeedback({ type: "error", message: err.message }),
+        });
+      } else {
+        followAreaMutation.mutate(area, {
+          onSuccess: () => {
+            setActionFeedback({
+              type: "success",
+              message: `${area.name} opgeslagen in Mijn Omgeving.`,
+            });
+          },
+          onError: (err) =>
+            setActionFeedback({ type: "error", message: err.message }),
+        });
+      }
+    },
+    [followedAreaCodes, followAreaMutation, unfollowAreaMutation]
+  );
+
+  const handleSelectAllLinkedParcels = React.useCallback((area: AreaDetails) => {
+    const linked = area.linkedParcels ?? [];
+    if (linked.length === 0) return;
+
+    setSelectedMap((prev) => {
+      const next = new Map(prev);
+      for (const p of linked) {
+        const parts = p.kadastraleAanduiding.split("-");
+        const mercator = lngLatToWebMercator(
+          p.centroidLngLat[0],
+          p.centroidLngLat[1]
+        );
+        next.set(p.kadastraleAanduiding, {
+          kadastraleAanduiding: p.kadastraleAanduiding,
+          akrGemeenteCode: parts[0],
+          sectie: parts[1],
+          perceelnummer: parts[2] ? Number.parseInt(parts[2], 10) : undefined,
+          kadastraleGemeente: area.gemeenteName ?? undefined,
+          bagAdres: p.bagAdres,
+          postcode: p.postcode,
+          huisnummer: p.huisnummer,
+          centroidLngLat: p.centroidLngLat,
+          centroidMercator: mercator,
+          selectedAt: Date.now(),
+        });
+      }
+      return next;
+    });
+
+    setActiveArea(null);
+    mapRef.current?.flyTo(area.centroidLngLat, 17.8);
+  }, []);
+
+  const handleSelectAddressChild = React.useCallback((child: AreaChildItem) => {
+    if (!child.centroidLngLat) return;
+    const lngLat = child.centroidLngLat;
+    const mercator = lngLatToWebMercator(lngLat[0], lngLat[1]);
+    const codes = child.linkedParcelCodes ?? [];
+
+    if (codes.length > 0) {
+      setSelectedMap((prev) => {
+        const next = new Map(prev);
+        for (const code of codes) {
+          const parts = code.split("-");
+          next.set(code, {
+            kadastraleAanduiding: code,
+            akrGemeenteCode: parts[0],
+            sectie: parts[1],
+            perceelnummer: parts[2] ? Number.parseInt(parts[2], 10) : undefined,
+            bagAdres: child.name,
+            centroidLngLat: lngLat,
+            centroidMercator: mercator,
+            selectedAt: Date.now(),
+          });
+        }
+        return next;
+      });
+      setActiveArea(null);
+    }
+    mapRef.current?.flyTo(lngLat, 18.2);
+  }, []);
+
   const handleSelectLocation = React.useCallback(
     ({ lngLat, lookup }: { lngLat: [number, number]; lookup: PdokLookupDoc }) => {
+      setActiveArea(null);
       setActiveLookup(lookup);
       mapRef.current?.flyTo(lngLat, 17.8);
 
@@ -202,7 +376,9 @@ export function KaartExplorer() {
                 kadastraleAanduiding: code,
                 akrGemeenteCode: parts[0],
                 sectie: parts[1],
-                perceelnummer: parts[2] ? Number.parseInt(parts[2], 10) : undefined,
+                perceelnummer: parts[2]
+                  ? Number.parseInt(parts[2], 10)
+                  : undefined,
                 kadastraleGemeente: lookup.gemeentenaam,
                 centroidLngLat: lngLat,
                 centroidMercator: mercator,
@@ -223,6 +399,7 @@ export function KaartExplorer() {
   );
 
   const handleToggleParcel = React.useCallback((parcel: SelectedParcel) => {
+    setActiveArea(null);
     setSelectedMap((prev) => {
       const next = new Map(prev);
       if (next.has(parcel.kadastraleAanduiding)) {
@@ -236,6 +413,7 @@ export function KaartExplorer() {
 
   const handleSelectParcelsBatch = React.useCallback(
     (parcels: SelectedParcel[]) => {
+      setActiveArea(null);
       setSelectedMap((prev) => {
         const next = new Map(prev);
         for (const parcel of parcels) {
@@ -412,7 +590,8 @@ export function KaartExplorer() {
     [bulkUnlockMutation]
   );
 
-  const hasOpenPanel = selectedParcels.length > 0 || Boolean(activeLookup);
+  const hasParcelPanel =
+    !activeArea && (selectedParcels.length > 0 || Boolean(activeLookup));
 
   return (
     <div className="flex h-[calc(100vh-3.5rem)] w-full flex-col overflow-hidden">
@@ -428,6 +607,7 @@ export function KaartExplorer() {
           mutationParcels={mutationParcels}
           portfolioLookup={portfolioByCode}
           overviewPoints={overviewPoints}
+          areaOverlays={areaOverlays}
           showLegend={
             Object.keys(unlockedPriceMap).length > 0 || overviewPoints.length > 0
           }
@@ -436,8 +616,8 @@ export function KaartExplorer() {
           onOneClickUnlockMutation={handleOneClickUnlockMutation}
         />
 
-        {/* Zwevende feedback-toast wanneer selectiepaneel gesloten is */}
-        {!hasOpenPanel && actionFeedback && (
+        {/* Zwevende feedback-toast wanneer SelectionPanel niet open is */}
+        {!hasParcelPanel && actionFeedback && (
           <div className="pointer-events-none absolute top-4 left-1/2 z-30 -translate-x-1/2">
             <div
               className={cn(
@@ -466,12 +646,15 @@ export function KaartExplorer() {
 
         {/* Bovenste rustige bedieningslaag */}
         <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-3">
-          {/* Links: Sleek adreszoekbalk */}
-          <div className="pointer-events-auto relative z-30 w-full max-w-[380px]">
-            <AddressSearch onSelectLocation={handleSelectLocation} />
+          {/* Links: Hiërarchische zoekbalk (Stad -> Wijk -> Buurt -> PC4 -> PC6 -> Adres) */}
+          <div className="pointer-events-auto relative z-30 w-full max-w-[400px]">
+            <AddressSearch
+              onSelectLocation={handleSelectLocation}
+              onSelectArea={handleSelectArea}
+            />
           </div>
 
-          {/* Rechts: Geünificeerde 2-actie control pill + optioneel selectiepaneel */}
+          {/* Rechts: Geünificeerde 2-actie control pill + Gebieds- of Perceelpaneel */}
           <div className="flex flex-col items-end gap-2.5">
             <div
               role="group"
@@ -519,26 +702,42 @@ export function KaartExplorer() {
               </button>
             </div>
 
-            <SelectionPanel
-              selectedParcels={selectedParcels}
-              followedIds={followedIds}
-              portfolioByCode={portfolioByCode}
-              activeLookup={activeLookup}
-              creditsBalance={account?.creditsBalance}
-              isFollowPending={
-                followMutation.isPending || unfollowMutation.isPending
-              }
-              isUnlockPending={bulkUnlockMutation.isPending}
-              actionFeedback={actionFeedback}
-              onRemoveParcel={handleRemoveParcel}
-              onClearAll={handleClearAll}
-              onFlyToParcel={handleFlyToParcel}
-              onToggleFollowAll={handleToggleFollowAll}
-              onToggleFollowSingle={handleToggleFollowSingle}
-              onBulkUnlockSelected={handleBulkUnlockSelected}
-              onDismissLookup={() => setActiveLookup(null)}
-              onDismissFeedback={() => setActionFeedback(null)}
-            />
+            {activeArea ? (
+              <AreaPanel
+                area={activeArea}
+                isFollowed={followedAreaCodes.has(activeArea.areaCode)}
+                isFollowPending={
+                  followAreaMutation.isPending || unfollowAreaMutation.isPending
+                }
+                isNavigating={isNavigatingArea}
+                onToggleFollow={handleToggleFollowArea}
+                onNavigateToArea={handleNavigateToArea}
+                onSelectAddressChild={handleSelectAddressChild}
+                onSelectAllLinkedParcels={handleSelectAllLinkedParcels}
+                onClose={() => setActiveArea(null)}
+              />
+            ) : (
+              <SelectionPanel
+                selectedParcels={selectedParcels}
+                followedIds={followedIds}
+                portfolioByCode={portfolioByCode}
+                activeLookup={activeLookup}
+                creditsBalance={account?.creditsBalance}
+                isFollowPending={
+                  followMutation.isPending || unfollowMutation.isPending
+                }
+                isUnlockPending={bulkUnlockMutation.isPending}
+                actionFeedback={actionFeedback}
+                onRemoveParcel={handleRemoveParcel}
+                onClearAll={handleClearAll}
+                onFlyToParcel={handleFlyToParcel}
+                onToggleFollowAll={handleToggleFollowAll}
+                onToggleFollowSingle={handleToggleFollowSingle}
+                onBulkUnlockSelected={handleBulkUnlockSelected}
+                onDismissLookup={() => setActiveLookup(null)}
+                onDismissFeedback={() => setActionFeedback(null)}
+              />
+            )}
           </div>
         </div>
       </div>

@@ -871,6 +871,185 @@ export function syncOverviewPoints(
   }
 }
 
+// =============================================================================
+// Gebiedsgrenzen Overlay (Stad / Gemeente, Wijk, Buurt, PC4, PC6)
+// =============================================================================
+
+export const AREAS_SOURCE_ID = "areas-overlay-source";
+
+export const AREAS_LAYER_IDS = {
+  FILL: "areas-overlay-fill",
+  OUTLINE: "areas-overlay-outline",
+  ACTIVE_FILL: "areas-overlay-active-fill",
+  ACTIVE_OUTLINE: "areas-overlay-active-outline",
+} as const;
+
+export interface MapAreaOverlayItem {
+  areaCode: string;
+  name: string;
+  level: string;
+  geometry: {
+    type: "Polygon" | "MultiPolygon";
+    coordinates: number[][][] | number[][][][];
+  } | null;
+  isActive?: boolean;
+  isFollowed?: boolean;
+}
+
+export function buildAreasGeoJson(
+  areas: MapAreaOverlayItem[]
+): GeoJSON.FeatureCollection<GeoJSON.Polygon | GeoJSON.MultiPolygon> {
+  return {
+    type: "FeatureCollection",
+    features: areas
+      .filter((a) => a.geometry != null)
+      .map((a) => ({
+        type: "Feature",
+        geometry: a.geometry as GeoJSON.Polygon | GeoJSON.MultiPolygon,
+        properties: {
+          areaCode: a.areaCode,
+          name: a.name,
+          level: a.level,
+          isActive: a.isActive ? 1 : 0,
+          isFollowed: a.isFollowed ? 1 : 0,
+        },
+      })),
+  };
+}
+
+export function ensureAreaOverlayLayers(
+  map: MapLibreMap,
+  basemapMode: BasemapMode,
+  areas: MapAreaOverlayItem[]
+) {
+  const isAerial = basemapMode === "luchtfoto";
+  const data = buildAreasGeoJson(areas);
+
+  const existingSource = map.getSource(AREAS_SOURCE_ID) as
+    | GeoJSONSource
+    | undefined;
+  if (!existingSource) {
+    map.addSource(AREAS_SOURCE_ID, {
+      type: "geojson",
+      data,
+    });
+  } else if (typeof existingSource.setData === "function") {
+    existingSource.setData(data);
+  }
+
+  // Plaats gebiedsgrenzen onder de kadastrale perceellaag zodat groene/oranje percelen altijd scherp blijven
+  const beforeId = map.getLayer(BRK_LAYER_IDS.PERCEEL_FILL)
+    ? BRK_LAYER_IDS.PERCEEL_FILL
+    : undefined;
+
+  // 1. Gevolgde gebieden (subtiele blauwe/indigo tint)
+  if (!map.getLayer(AREAS_LAYER_IDS.FILL)) {
+    map.addLayer(
+      {
+        id: AREAS_LAYER_IDS.FILL,
+        type: "fill",
+        source: AREAS_SOURCE_ID,
+        filter: [
+          "all",
+          ["==", ["get", "isFollowed"], 1],
+          ["==", ["get", "isActive"], 0],
+        ],
+        paint: {
+          "fill-color": isAerial ? "#60a5fa" : "#2563eb",
+          "fill-opacity": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            9,
+            0.14,
+            15,
+            0.09,
+            17,
+            0.03,
+          ],
+        },
+      },
+      beforeId
+    );
+  }
+
+  if (!map.getLayer(AREAS_LAYER_IDS.OUTLINE)) {
+    map.addLayer(
+      {
+        id: AREAS_LAYER_IDS.OUTLINE,
+        type: "line",
+        source: AREAS_SOURCE_ID,
+        filter: [
+          "all",
+          ["==", ["get", "isFollowed"], 1],
+          ["==", ["get", "isActive"], 0],
+        ],
+        paint: {
+          "line-color": isAerial ? "#93c5fd" : "#2563eb",
+          "line-width": ["interpolate", ["linear"], ["zoom"], 9, 1.5, 16, 2.2],
+          "line-opacity": 0.8,
+          "line-dasharray": [3, 2],
+        },
+      },
+      beforeId
+    );
+  }
+
+  // 2. Actief geselecteerd gebied (duidelijke omlijning)
+  if (!map.getLayer(AREAS_LAYER_IDS.ACTIVE_FILL)) {
+    map.addLayer(
+      {
+        id: AREAS_LAYER_IDS.ACTIVE_FILL,
+        type: "fill",
+        source: AREAS_SOURCE_ID,
+        filter: ["==", ["get", "isActive"], 1],
+        paint: {
+          "fill-color": isAerial ? "#38bdf8" : "#0f172a",
+          "fill-opacity": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            9,
+            0.14,
+            15,
+            0.1,
+            17.5,
+            0.04,
+          ],
+        },
+      },
+      beforeId
+    );
+  }
+
+  if (!map.getLayer(AREAS_LAYER_IDS.ACTIVE_OUTLINE)) {
+    map.addLayer(
+      {
+        id: AREAS_LAYER_IDS.ACTIVE_OUTLINE,
+        type: "line",
+        source: AREAS_SOURCE_ID,
+        filter: ["==", ["get", "isActive"], 1],
+        paint: {
+          "line-color": isAerial ? "#7dd3fc" : "#0f172a",
+          "line-width": ["interpolate", ["linear"], ["zoom"], 9, 2, 16, 2.6],
+          "line-opacity": 0.9,
+        },
+      },
+      beforeId
+    );
+  }
+}
+
+export function syncAreaOverlays(
+  map: MapLibreMap,
+  areas: MapAreaOverlayItem[]
+) {
+  const source = map.getSource(AREAS_SOURCE_ID) as GeoJSONSource | undefined;
+  if (source && typeof source.setData === "function") {
+    source.setData(buildAreasGeoJson(areas));
+  }
+}
+
 /**
  * Berekent een betrouwbaar middelpunt [lng, lat] uit een GeoJSON Polygon / MultiPolygon
  * geometrie van een gerenderde vector tile feature (zonder externe dependencies).
