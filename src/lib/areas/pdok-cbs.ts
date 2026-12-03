@@ -1058,3 +1058,98 @@ export async function fetchAreaChildren(
 
   return [];
 }
+
+// =============================================================================
+// 4. Percelen ophalen binnen een willekeurig gebied (Stad, Wijk, Buurt, PC4, PC6)
+// =============================================================================
+
+export async function fetchAreaParcels(options: {
+  level: AreaLevel;
+  code: string;
+  query?: string;
+  start?: number;
+  limit?: number;
+  signal?: AbortSignal;
+}): Promise<{
+  parcels: AreaLinkedParcel[];
+  totalFound: number;
+  hasMore: boolean;
+}> {
+  const { level, query, start = 0, limit = 40, signal } = options;
+  const code = options.code.trim().toUpperCase();
+
+  let areaFq = "";
+  if (level === "gemeente") {
+    const gemNum = code.replace(/^GM/, "");
+    areaFq = `gemeentecode:${gemNum}`;
+  } else if (level === "wijk") {
+    areaFq = `wijkcode:${code}`;
+  } else if (level === "buurt") {
+    areaFq = `buurtcode:${code}`;
+  } else if (level === "postcode4") {
+    const pc4 = code.replace(/^PC4-/, "");
+    areaFq = `postcode:${pc4}*`;
+  } else if (level === "postcode6") {
+    const pc6 = code.replace(/^PC6-/, "");
+    areaFq = `postcode:${pc6}`;
+  }
+
+  if (!areaFq) {
+    return { parcels: [], totalFound: 0, hasMore: false };
+  }
+
+  // Vraag iets meer BAG-adressen op zodat na deduplicatie per perceel een volle set overblijft
+  const fetchRows = Math.min(100, Math.max(limit * 2, 60));
+  const params = new URLSearchParams({
+    q: query && query.trim().length >= 2 ? query.trim() : "*:*",
+    rows: String(fetchRows),
+    start: String(start),
+    fl: "weergavenaam,gekoppeld_perceel,centroide_ll,postcode,huis_nlt,huisnummer",
+  });
+  params.append("fq", "type:adres");
+  params.append("fq", areaFq);
+
+  const data = await fetchJsonSafe<{
+    response?: {
+      numFound?: number;
+      docs?: Array<{
+        weergavenaam?: string;
+        gekoppeld_perceel?: string[];
+        centroide_ll?: string;
+        postcode?: string;
+        huis_nlt?: string;
+        huisnummer?: number;
+      }>;
+    };
+  }>(`${PDOK_FREE_URL}?${params.toString()}`, signal, 600);
+
+  const docs = data?.response?.docs ?? [];
+  const totalFound = data?.response?.numFound ?? 0;
+
+  const byParcelCode = new Map<string, AreaLinkedParcel>();
+  for (const doc of docs) {
+    const pt = parseWktPoint(doc.centroide_ll);
+    if (!pt) continue;
+    for (const rawParcel of doc.gekoppeld_perceel ?? []) {
+      const pCode = rawParcel.trim();
+      if (!pCode || byParcelCode.has(pCode)) continue;
+      byParcelCode.set(pCode, {
+        kadastraleAanduiding: pCode,
+        bagAdres: doc.weergavenaam ?? pCode,
+        postcode: doc.postcode,
+        huisnummer:
+          doc.huis_nlt ?? (doc.huisnummer ? String(doc.huisnummer) : undefined),
+        centroidLngLat: pt,
+      });
+      if (byParcelCode.size >= limit) break;
+    }
+    if (byParcelCode.size >= limit) break;
+  }
+
+  return {
+    parcels: Array.from(byParcelCode.values()),
+    totalFound,
+    hasMore: start + docs.length < totalFound,
+  };
+}
+

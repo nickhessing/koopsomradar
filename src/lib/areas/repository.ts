@@ -14,13 +14,48 @@ const globalForAreas = globalThis as unknown as {
   koopsomFollowedAreasByUser?: Map<string, Map<string, FollowedAreaItem>>;
 };
 
+const SEEDED_PC4_1012_AREA: FollowedAreaItem = {
+  id: "demo-area-pc4-1012",
+  areaCode: "PC4-1012",
+  level: "postcode4",
+  name: "Postcode 1012",
+  subtitle: "Postcode 4 · Amsterdam",
+  parentCode: "GM0363",
+  parentName: "Amsterdam",
+  gemeenteCode: "GM0363",
+  gemeenteName: "Amsterdam",
+  centroidLngLat: [4.8952, 52.3736],
+  bbox: [4.8886, 52.3672, 4.9046, 52.3822],
+  geometry: {
+    type: "Polygon",
+    coordinates: [
+      [
+        [4.8888, 52.3688],
+        [4.8926, 52.3672],
+        [4.8975, 52.3682],
+        [4.9022, 52.3735],
+        [4.9046, 52.3788],
+        [4.8992, 52.3822],
+        [4.8938, 52.3792],
+        [4.8898, 52.3746],
+        [4.8888, 52.3688],
+      ],
+    ],
+  },
+  stats: {
+    woningvoorraad: 6075,
+    aantalInwoners: 9120,
+  },
+  followedAt: "2026-11-25T10:00:00.000Z",
+};
+
 function getDemoAreasMap(userId: string): Map<string, FollowedAreaItem> {
   if (!globalForAreas.koopsomFollowedAreasByUser) {
     globalForAreas.koopsomFollowedAreasByUser = new Map();
   }
   let userMap = globalForAreas.koopsomFollowedAreasByUser.get(userId);
   if (!userMap) {
-    userMap = new Map();
+    userMap = new Map([[SEEDED_PC4_1012_AREA.areaCode, SEEDED_PC4_1012_AREA]]);
     globalForAreas.koopsomFollowedAreasByUser.set(userId, userMap);
   }
   return userMap;

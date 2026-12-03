@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   ArrowLeft,
   Building2,
+  ChevronRight,
   Download,
   Grid2x2,
   Hash,
@@ -22,6 +23,7 @@ import {
   type CadastralMapHandle,
 } from "@/components/map/cadastral-map";
 import { DashboardSubnav } from "@/components/dashboard/dashboard-subnav";
+import { AreaParcelsList } from "@/components/areas/area-parcels-list";
 import type { BasemapMode, MapAreaOverlayItem } from "@/lib/pdok/map-config";
 import type { PortfolioParcelItem, ViewportBBox3857 } from "@/lib/data/types";
 import {
@@ -29,6 +31,7 @@ import {
   type AreaLevel,
   type FollowedAreaItem,
 } from "@/lib/areas/types";
+import type { PrioritizedAreaParcel } from "@/lib/areas/parcel-sorting";
 import {
   useFollowedAreasQuery,
   useUnfollowAreaMutation,
@@ -52,7 +55,12 @@ import {
   SegmentedControl,
   StatusDot,
 } from "@/components/ui";
-import { cn, formatDutchDate, formatEuroFromCents } from "@/lib/utils";
+import {
+  cn,
+  formatDutchDate,
+  formatEuroFromCents,
+  lngLatToWebMercator,
+} from "@/lib/utils";
 
 type FilterTab = "all" | "areas" | "mutations" | "unlocked" | "locked";
 type MobileView = "list" | "map";
@@ -84,9 +92,8 @@ export function PortfolioDashboard() {
   const [filterTab, setFilterTab] = React.useState<FilterTab>("all");
   const [searchQuery, setSearchQuery] = React.useState("");
   const [focusedCode, setFocusedCode] = React.useState<string | null>(null);
-  const [focusedAreaCode, setFocusedAreaCode] = React.useState<string | null>(
-    null
-  );
+  const [activeAreaCode, setActiveAreaCode] = React.useState<string | null>(null);
+  const [unlockingCode, setUnlockingCode] = React.useState<string | null>(null);
   const [feedback, setFeedback] = React.useState<{
     type: "success" | "error";
     message: string;
@@ -112,6 +119,11 @@ export function PortfolioDashboard() {
     [followedAreasData?.areas]
   );
 
+  const activeArea = React.useMemo(
+    () => followedAreas.find((a) => a.areaCode === activeAreaCode) ?? null,
+    [followedAreas, activeAreaCode]
+  );
+
   const areaOverlays = React.useMemo<MapAreaOverlayItem[]>(
     () =>
       followedAreas.map((a) => ({
@@ -120,9 +132,9 @@ export function PortfolioDashboard() {
         level: a.level,
         geometry: a.geometry,
         isFollowed: true,
-        isActive: focusedAreaCode === a.areaCode,
+        isActive: activeAreaCode === a.areaCode,
       })),
-    [followedAreas, focusedAreaCode]
+    [followedAreas, activeAreaCode]
   );
 
   const mapParcels = React.useMemo(
@@ -234,6 +246,9 @@ export function PortfolioDashboard() {
     (items: PortfolioParcelItem[]) => {
       if (items.length === 0) return;
       setFeedback(null);
+      if (items.length === 1) {
+        setUnlockingCode(items[0].kadastraleAanduiding);
+      }
       bulkUnlockMutation.mutate(
         items.map((p) => ({
           kadastraleAanduiding: p.kadastraleAanduiding,
@@ -251,6 +266,46 @@ export function PortfolioDashboard() {
           },
           onError: (err) => {
             setFeedback({ type: "error", message: err.message });
+          },
+          onSettled: () => {
+            setUnlockingCode(null);
+          },
+        }
+      );
+    },
+    [bulkUnlockMutation]
+  );
+
+  const handleUnlockPrioritizedParcel = React.useCallback(
+    (parcel: PrioritizedAreaParcel) => {
+      setFeedback(null);
+      setUnlockingCode(parcel.kadastraleAanduiding);
+      const mercator = lngLatToWebMercator(
+        parcel.centroidLngLat[0],
+        parcel.centroidLngLat[1]
+      );
+      bulkUnlockMutation.mutate(
+        [
+          {
+            kadastraleAanduiding: parcel.kadastraleAanduiding,
+            bagAdres: parcel.bagAdres,
+            postcode: parcel.postcode,
+            huisnummer: parcel.huisnummer,
+            centroidMercator: mercator,
+          },
+        ],
+        {
+          onSuccess: (res) => {
+            setFeedback({
+              type: "success",
+              message: `Koopsom voor ${parcel.bagAdres} ontgrendeld (${res.creditsChargedTotal} cr · saldo ${res.newCreditsBalance} cr).`,
+            });
+          },
+          onError: (err) => {
+            setFeedback({ type: "error", message: err.message });
+          },
+          onSettled: () => {
+            setUnlockingCode(null);
           },
         }
       );
@@ -271,12 +326,12 @@ export function PortfolioDashboard() {
   const handleUnfollowArea = React.useCallback(
     (areaCode: string) => {
       setFeedback(null);
-      if (focusedAreaCode === areaCode) setFocusedAreaCode(null);
+      if (activeAreaCode === areaCode) setActiveAreaCode(null);
       unfollowAreaMutation.mutate(areaCode, {
         onError: (err) => setFeedback({ type: "error", message: err.message }),
       });
     },
-    [focusedAreaCode, unfollowAreaMutation]
+    [activeAreaCode, unfollowAreaMutation]
   );
 
   const handleExportCsv = React.useCallback(() => {
@@ -297,7 +352,6 @@ export function PortfolioDashboard() {
   }, [account]);
 
   const handleFocusParcel = React.useCallback((parcel: PortfolioParcelItem) => {
-    setFocusedAreaCode(null);
     setFocusedCode(parcel.kadastraleAanduiding);
     setMobileView("map");
     window.setTimeout(() => {
@@ -305,18 +359,23 @@ export function PortfolioDashboard() {
     }, 60);
   }, []);
 
-  const handleFocusArea = React.useCallback((area: FollowedAreaItem) => {
+  const handleFocusAreaParcel = React.useCallback(
+    (parcel: PrioritizedAreaParcel) => {
+      setFocusedCode(parcel.kadastraleAanduiding);
+      mapRef.current?.flyTo(parcel.centroidLngLat, 18.2);
+    },
+    []
+  );
+
+  const handleOpenArea = React.useCallback((area: FollowedAreaItem) => {
     setFocusedCode(null);
-    setFocusedAreaCode(area.areaCode);
-    setMobileView("map");
-    window.setTimeout(() => {
-      mapRef.current?.fitBounds(area.bbox, {
-        top: 64,
-        bottom: 84,
-        left: 32,
-        right: 32,
-      });
-    }, 60);
+    setActiveAreaCode(area.areaCode);
+    mapRef.current?.fitBounds(area.bbox, {
+      top: 64,
+      bottom: 84,
+      left: 32,
+      right: 32,
+    });
   }, []);
 
   const isEmpty = filteredAreas.length === 0 && filteredParcels.length === 0;
@@ -368,7 +427,7 @@ export function PortfolioDashboard() {
       </div>
 
       <div className="relative flex min-h-0 flex-1 flex-col lg:flex-row">
-        {/* LINKERKOLOM: Portefeuillelijst (mobiel full-height als 'list' actief, desktop 396px split) */}
+        {/* LINKERKOLOM: Portefeuillelijst OF 4-traps Gebieds-percelenweergave */}
         <section
           aria-label="Gevolgde gebieden en percelen portefeuille"
           className={cn(
@@ -376,313 +435,401 @@ export function PortfolioDashboard() {
             mobileView === "list" ? "flex flex-1" : "hidden"
           )}
         >
-          {/* Header + Zoekveld + Filter tabs */}
-          <div className="border-b border-slate-100 px-4 pt-3.5 pb-3 lg:pt-4">
-            <div className="hidden items-center justify-between gap-2 lg:flex">
-              <div className="flex items-baseline gap-2">
-                <h1 className="text-[15px] font-semibold tracking-tight text-slate-900">
-                  Portefeuille
-                </h1>
-                <span className="font-mono text-xs text-slate-400 tabular-nums">
-                  {stats.total}/{account?.maxFollowedLimit ?? 500}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-1.5">
+          {activeArea ? (
+            <>
+              {/* Gebied detail-header met terugknop */}
+              <div className="shrink-0 border-b border-slate-100 px-4 pt-3.5 pb-3">
                 <button
                   type="button"
-                  id="btn-export-csv"
-                  onClick={handleExportCsv}
-                  title="Exporteer naar CSV"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200/80 bg-white px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 cursor-pointer"
+                  onClick={() => setActiveAreaCode(null)}
+                  className="mb-2 inline-flex items-center gap-1 text-xs font-medium text-slate-500 transition-colors hover:text-slate-950 cursor-pointer"
                 >
-                  <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  CSV
+                  <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  Terug naar portefeuille
                 </button>
-                <Link
-                  href="/"
-                  className="inline-flex h-8 items-center gap-1 rounded-lg bg-slate-900 px-2.5 text-xs font-medium text-white transition-colors hover:bg-slate-800"
-                >
-                  <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  Kaart
-                </Link>
+
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <AreaLevelIcon level={activeArea.level} />
+                      <h2 className="truncate text-[15px] font-semibold tracking-tight text-slate-950">
+                        {activeArea.name}
+                      </h2>
+                      <Badge>
+                        {AREA_LEVEL_META[activeArea.level].shortLabel}
+                      </Badge>
+                    </div>
+                    <p className="mt-0.5 pl-5.5 text-xs text-slate-400">
+                      {activeArea.subtitle}
+                    </p>
+                  </div>
+
+                  <IconButton
+                    tone="danger"
+                    onClick={() => handleUnfollowArea(activeArea.areaCode)}
+                    title="Gebied niet meer volgen"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  </IconButton>
+                </div>
               </div>
-            </div>
 
-            {/* Centrale SearchInput */}
-            <SearchInput
-              value={searchQuery}
-              onChange={setSearchQuery}
-              placeholder="Zoek stad, wijk, postcode of adres..."
-              className="lg:mt-3"
-            />
+              {feedback && (
+                <FeedbackBanner
+                  type={feedback.type}
+                  message={feedback.message}
+                  variant="inline"
+                  onDismiss={() => setFeedback(null)}
+                />
+              )}
 
-            {/* Centrale FilterPills */}
-            <FilterPills<FilterTab>
-              ariaLabel="Filter portefeuille"
-              value={filterTab}
-              onChange={setFilterTab}
-              className="mt-3"
-              options={[
-                { id: "all", label: "Alle", count: stats.total + stats.areas },
-                { id: "areas", label: "Gebieden", count: stats.areas },
-                {
-                  id: "mutations",
-                  label: "Mutaties",
-                  count: stats.mutations,
-                  accent: "amber",
-                },
-                { id: "unlocked", label: "Ontgrendeld", count: stats.unlocked },
-                { id: "locked", label: "Gevolgd", count: stats.locked },
-              ]}
-            />
-
-            {unlockableFiltered.length > 0 && (
-              <div className="mt-2.5 flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
-                <span className="text-[11px] text-slate-500">
-                  {unlockableFiltered.length}{" "}
-                  {unlockableFiltered.length === 1 ? "perceel" : "percelen"} nog te
-                  ontgrendelen
-                </span>
-                <button
-                  type="button"
-                  disabled={bulkUnlockMutation.isPending}
-                  onClick={() => handleUnlockItems(unlockableFiltered)}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 transition-colors hover:text-emerald-800 disabled:opacity-50 cursor-pointer"
-                >
-                  {bulkUnlockMutation.isPending ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <Lock className="h-3 w-3" strokeWidth={1.75} />
-                  )}
-                  Alles ({unlockableFiltered.length} cr)
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Feedback banner */}
-          {feedback && (
-            <FeedbackBanner
-              type={feedback.type}
-              message={feedback.message}
-              variant="inline"
-              onDismiss={() => setFeedback(null)}
-            />
-          )}
-
-          {/* Scrollbare Portefeuillelijst (Gebieden + Percelen) */}
-          <div className="flex-1 overflow-y-auto">
-            {isPortfolioLoading ? (
-              <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-400">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Laden...
-              </div>
-            ) : isEmpty ? (
-              <EmptyState
-                title={
-                  filterTab === "areas"
-                    ? "Nog geen gevolgde gebieden"
-                    : "Geen percelen gevonden"
-                }
-                description={
-                  filterTab === "areas"
-                    ? "Zoek op de kaart een stad, wijk, buurt, PC4 of PC6 en klik op Volg gebied."
-                    : "Selecteer percelen of gebieden op de kaart om ze hier te volgen."
-                }
-                action={
-                  <Link href="/">
-                    <Button variant="primary" size="sm">
-                      Open kaart
-                    </Button>
-                  </Link>
-                }
+              {/* Exacte 4-traps geprioriteerde perceellijst binnen dit gevolgde gebied */}
+              <AreaParcelsList
+                area={activeArea}
+                portfolioParcels={allParcels}
+                unlockingCode={unlockingCode}
+                isBulkUnlockPending={bulkUnlockMutation.isPending}
+                onFocusParcel={handleFocusAreaParcel}
+                onUnlockSingle={handleUnlockPrioritizedParcel}
               />
-            ) : (
-              <div>
-                {/* Gevolgde Gebieden (Stad, Wijk, Buurt, PC4, PC6) */}
-                {filteredAreas.length > 0 && (
-                  <div className="border-b border-slate-100">
-                    {filterTab === "all" && (
-                      <div className="bg-slate-50/60 px-4 py-1.5 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-                        Gevolgde gebieden ({filteredAreas.length})
-                      </div>
-                    )}
-                    <ul className="divide-y divide-slate-100">
-                      {filteredAreas.map((area) => {
-                        const isFocused = focusedAreaCode === area.areaCode;
-                        const levelMeta = AREA_LEVEL_META[area.level];
-                        return (
-                          <li
-                            key={area.areaCode}
-                            className={cn(
-                              "group flex items-start justify-between gap-3 px-4 py-3.5 transition-colors",
-                              isFocused ? "bg-slate-50" : "hover:bg-slate-50/70"
-                            )}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => handleFocusArea(area)}
-                              className="min-w-0 flex-1 text-left cursor-pointer"
-                            >
-                              <div className="flex items-center gap-2">
-                                <AreaLevelIcon level={area.level} />
-                                <span className="truncate text-[13px] font-medium text-slate-900">
-                                  {area.name}
-                                </span>
-                                <Badge>{levelMeta.shortLabel}</Badge>
-                              </div>
-                              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 pl-5.5 text-[11px] text-slate-400">
-                                <span className="truncate">{area.subtitle}</span>
-                                {area.stats.woningvoorraad != null && (
-                                  <span className="font-mono tabular-nums">
-                                    ·{" "}
-                                    {area.stats.woningvoorraad.toLocaleString(
-                                      "nl-NL"
-                                    )}{" "}
-                                    {area.level === "postcode6"
-                                      ? "adr."
-                                      : "won."}
-                                  </span>
-                                )}
-                              </div>
-                            </button>
+            </>
+          ) : (
+            <>
+              {/* Header + Zoekveld + Filter tabs */}
+              <div className="border-b border-slate-100 px-4 pt-3.5 pb-3 lg:pt-4">
+                <div className="hidden items-center justify-between gap-2 lg:flex">
+                  <div className="flex items-baseline gap-2">
+                    <h1 className="text-[15px] font-semibold tracking-tight text-slate-900">
+                      Portefeuille
+                    </h1>
+                    <span className="font-mono text-xs text-slate-400 tabular-nums">
+                      {stats.total}/{account?.maxFollowedLimit ?? 500}
+                    </span>
+                  </div>
 
-                            <IconButton
-                              tone="danger"
-                              onClick={() => handleUnfollowArea(area.areaCode)}
-                              title="Gebied niet meer volgen"
-                              className="md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                            </IconButton>
-                          </li>
-                        );
-                      })}
-                    </ul>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      id="btn-export-csv"
+                      onClick={handleExportCsv}
+                      title="Exporteer naar CSV"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200/80 bg-white px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 cursor-pointer"
+                    >
+                      <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      CSV
+                    </button>
+                    <Link
+                      href="/"
+                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-slate-900 px-2.5 text-xs font-medium text-white transition-colors hover:bg-slate-800"
+                    >
+                      <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      Kaart
+                    </Link>
+                  </div>
+                </div>
+
+                {/* Centrale SearchInput */}
+                <SearchInput
+                  value={searchQuery}
+                  onChange={setSearchQuery}
+                  placeholder="Zoek stad, wijk, postcode of adres..."
+                  className="lg:mt-3"
+                />
+
+                {/* Centrale FilterPills */}
+                <FilterPills<FilterTab>
+                  ariaLabel="Filter portefeuille"
+                  value={filterTab}
+                  onChange={setFilterTab}
+                  className="mt-3"
+                  options={[
+                    { id: "all", label: "Alle", count: stats.total + stats.areas },
+                    { id: "areas", label: "Gebieden", count: stats.areas },
+                    {
+                      id: "mutations",
+                      label: "Mutaties",
+                      count: stats.mutations,
+                      accent: "amber",
+                    },
+                    {
+                      id: "unlocked",
+                      label: "Ontgrendeld",
+                      count: stats.unlocked,
+                    },
+                    { id: "locked", label: "Gevolgd", count: stats.locked },
+                  ]}
+                />
+
+                {unlockableFiltered.length > 0 && (
+                  <div className="mt-2.5 flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
+                    <span className="text-[11px] text-slate-500">
+                      {unlockableFiltered.length}{" "}
+                      {unlockableFiltered.length === 1 ? "perceel" : "percelen"}{" "}
+                      nog te ontgrendelen
+                    </span>
+                    <button
+                      type="button"
+                      disabled={bulkUnlockMutation.isPending}
+                      onClick={() => handleUnlockItems(unlockableFiltered)}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 transition-colors hover:text-emerald-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      {bulkUnlockMutation.isPending ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Lock className="h-3 w-3" strokeWidth={1.75} />
+                      )}
+                      Alles ({unlockableFiltered.length} cr)
+                    </button>
                   </div>
                 )}
+              </div>
 
-                {/* Gevolgde Percelen */}
-                {filteredParcels.length > 0 && (
+              {/* Feedback banner */}
+              {feedback && (
+                <FeedbackBanner
+                  type={feedback.type}
+                  message={feedback.message}
+                  variant="inline"
+                  onDismiss={() => setFeedback(null)}
+                />
+              )}
+
+              {/* Scrollbare Portefeuillelijst (Gebieden + Percelen) */}
+              <div className="flex-1 overflow-y-auto">
+                {isPortfolioLoading ? (
+                  <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-400">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Laden...
+                  </div>
+                ) : isEmpty ? (
+                  <EmptyState
+                    title={
+                      filterTab === "areas"
+                        ? "Nog geen gevolgde gebieden"
+                        : "Geen percelen gevonden"
+                    }
+                    description={
+                      filterTab === "areas"
+                        ? "Zoek op de kaart een stad, wijk, buurt, PC4 of PC6 en klik op Volg gebied."
+                        : "Selecteer percelen of gebieden op de kaart om ze hier te volgen."
+                    }
+                    action={
+                      <Link href="/">
+                        <Button variant="primary" size="sm">
+                          Open kaart
+                        </Button>
+                      </Link>
+                    }
+                  />
+                ) : (
                   <div>
-                    {filterTab === "all" && filteredAreas.length > 0 && (
-                      <div className="bg-slate-50/60 px-4 py-1.5 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-                        Percelen ({filteredParcels.length})
-                      </div>
-                    )}
-                    <ul className="divide-y divide-slate-100">
-                      {filteredParcels.map((parcel) => {
-                        const isFocused =
-                          focusedCode === parcel.kadastraleAanduiding;
-                        const needsUnlock =
-                          parcel.unlockedKoopsomCents == null ||
-                          parcel.hasUnreadMutation;
-                        const dotTone = parcel.hasUnreadMutation
-                          ? "mutation"
-                          : parcel.unlockedKoopsomCents != null
-                            ? "unlocked"
-                            : "followed";
-
-                        return (
-                          <li
-                            key={parcel.kadastraleAanduiding}
-                            className={cn(
-                              "group relative flex items-start justify-between gap-3 px-4 py-3.5 transition-colors",
-                              isFocused
-                                ? "bg-slate-50"
-                                : parcel.hasUnreadMutation
-                                  ? "bg-amber-50/35 hover:bg-amber-50/60"
-                                  : "hover:bg-slate-50/70"
-                            )}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => handleFocusParcel(parcel)}
-                              className="min-w-0 flex-1 text-left cursor-pointer"
-                            >
-                              <div className="flex items-center gap-2">
-                                <StatusDot tone={dotTone} />
-                                <span className="truncate text-[13px] font-medium text-slate-900">
-                                  {parcel.bagAdres ?? parcel.kadastraleAanduiding}
-                                </span>
-                              </div>
-
-                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4 text-[11px] text-slate-400">
-                                <span className="font-mono text-slate-500">
-                                  {parcel.kadastraleAanduiding}
-                                </span>
-                                {parcel.hasUnreadMutation && (
-                                  <span className="font-medium text-amber-700">
-                                    · Mutatie{" "}
-                                    {formatDutchDate(
-                                      parcel.actualiteitRechtensituatie
-                                    )}
-                                  </span>
-                                )}
-                              </div>
-                            </button>
-
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              {parcel.unlockedKoopsomCents != null &&
-                              !parcel.hasUnreadMutation ? (
-                                <div className="text-right">
-                                  <div className="font-mono text-[13px] font-semibold text-emerald-700 tabular-nums">
-                                    {formatEuroFromCents(
-                                      parcel.unlockedKoopsomCents
-                                    )}
-                                  </div>
-                                  {parcel.unlockedTransactiedatum && (
-                                    <div className="text-[10px] text-slate-400 tabular-nums">
-                                      {formatDutchDate(
-                                        parcel.unlockedTransactiedatum
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                              ) : needsUnlock ? (
+                    {/* Gevolgde Gebieden — klik opent direct de 4-traps percelenlijst */}
+                    {filteredAreas.length > 0 && (
+                      <div className="border-b border-slate-100">
+                        {filterTab === "all" && (
+                          <div className="bg-slate-50/60 px-4 py-1.5 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                            Gevolgde gebieden ({filteredAreas.length})
+                          </div>
+                        )}
+                        <ul className="divide-y divide-slate-100">
+                          {filteredAreas.map((area) => {
+                            const levelMeta = AREA_LEVEL_META[area.level];
+                            return (
+                              <li
+                                key={area.areaCode}
+                                className="group flex items-center justify-between gap-2 px-4 py-3.5 transition-colors hover:bg-slate-50/70"
+                              >
                                 <button
                                   type="button"
-                                  disabled={bulkUnlockMutation.isPending}
-                                  onClick={() => handleUnlockItems([parcel])}
-                                  className={cn(
-                                    "inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer md:h-7",
-                                    parcel.hasUnreadMutation
-                                      ? "bg-amber-600 text-white hover:bg-amber-700"
-                                      : "border border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800"
-                                  )}
+                                  onClick={() => handleOpenArea(area)}
+                                  className="min-w-0 flex-1 text-left cursor-pointer"
                                 >
-                                  <Lock className="h-3 w-3" strokeWidth={1.75} />
-                                  1 cr
+                                  <div className="flex items-center gap-2">
+                                    <AreaLevelIcon level={area.level} />
+                                    <span className="truncate text-[13px] font-medium text-slate-900">
+                                      {area.name}
+                                    </span>
+                                    <Badge>{levelMeta.shortLabel}</Badge>
+                                  </div>
+                                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 pl-5.5 text-[11px] text-slate-400">
+                                    <span className="truncate">
+                                      {area.subtitle}
+                                    </span>
+                                    {area.stats.woningvoorraad != null && (
+                                      <span className="font-mono tabular-nums">
+                                        ·{" "}
+                                        {area.stats.woningvoorraad.toLocaleString(
+                                          "nl-NL"
+                                        )}{" "}
+                                        {area.level === "postcode6"
+                                          ? "adr."
+                                          : "won."}
+                                      </span>
+                                    )}
+                                  </div>
                                 </button>
-                              ) : null}
 
-                              <IconButton
-                                tone="danger"
-                                onClick={() =>
-                                  handleUnfollow(parcel.kadastraleAanduiding)
-                                }
-                                title="Stoppen met volgen"
-                                className="md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
+                                <div className="flex shrink-0 items-center gap-0.5">
+                                  <IconButton
+                                    tone="danger"
+                                    onClick={() =>
+                                      handleUnfollowArea(area.areaCode)
+                                    }
+                                    title="Gebied niet meer volgen"
+                                    className="md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
+                                  >
+                                    <Trash2
+                                      className="h-3.5 w-3.5"
+                                      strokeWidth={1.75}
+                                    />
+                                  </IconButton>
+                                  <ChevronRight className="h-4 w-4 text-slate-300" />
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    )}
+
+                    {/* Gevolgde Percelen */}
+                    {filteredParcels.length > 0 && (
+                      <div>
+                        {filterTab === "all" && filteredAreas.length > 0 && (
+                          <div className="bg-slate-50/60 px-4 py-1.5 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                            Percelen ({filteredParcels.length})
+                          </div>
+                        )}
+                        <ul className="divide-y divide-slate-100">
+                          {filteredParcels.map((parcel) => {
+                            const isFocused =
+                              focusedCode === parcel.kadastraleAanduiding;
+                            const needsUnlock =
+                              parcel.unlockedKoopsomCents == null ||
+                              parcel.hasUnreadMutation;
+                            const dotTone = parcel.hasUnreadMutation
+                              ? "mutation"
+                              : parcel.unlockedKoopsomCents != null
+                                ? "unlocked"
+                                : "followed";
+
+                            return (
+                              <li
+                                key={parcel.kadastraleAanduiding}
+                                className={cn(
+                                  "group relative flex items-start justify-between gap-3 px-4 py-3.5 transition-colors",
+                                  isFocused
+                                    ? "bg-slate-50"
+                                    : parcel.hasUnreadMutation
+                                      ? "bg-amber-50/35 hover:bg-amber-50/60"
+                                      : "hover:bg-slate-50/70"
+                                )}
                               >
-                                <Trash2
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={1.75}
-                                />
-                              </IconButton>
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
+                                <button
+                                  type="button"
+                                  onClick={() => handleFocusParcel(parcel)}
+                                  className="min-w-0 flex-1 text-left cursor-pointer"
+                                >
+                                  <div className="flex items-center gap-2">
+                                    <StatusDot
+                                      tone={dotTone}
+                                      pulse={parcel.hasUnreadMutation}
+                                    />
+                                    <span className="truncate text-[13px] font-medium text-slate-900">
+                                      {parcel.bagAdres ??
+                                        parcel.kadastraleAanduiding}
+                                    </span>
+                                  </div>
+
+                                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4 text-[11px] text-slate-400">
+                                    <span className="font-mono text-slate-500">
+                                      {parcel.kadastraleAanduiding}
+                                    </span>
+                                    {parcel.hasUnreadMutation &&
+                                      parcel.unlockedKoopsomCents != null && (
+                                        <span className="font-mono text-emerald-700 tabular-nums">
+                                          · Eerder{" "}
+                                          {formatEuroFromCents(
+                                            parcel.unlockedKoopsomCents
+                                          )}
+                                        </span>
+                                      )}
+                                    {parcel.hasUnreadMutation && (
+                                      <span className="font-medium text-amber-700">
+                                        · Mutatie{" "}
+                                        {formatDutchDate(
+                                          parcel.actualiteitRechtensituatie
+                                        )}
+                                      </span>
+                                    )}
+                                  </div>
+                                </button>
+
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  {parcel.unlockedKoopsomCents != null &&
+                                  !parcel.hasUnreadMutation ? (
+                                    <div className="text-right">
+                                      <div className="font-mono text-[13px] font-semibold text-emerald-700 tabular-nums">
+                                        {formatEuroFromCents(
+                                          parcel.unlockedKoopsomCents
+                                        )}
+                                      </div>
+                                      {parcel.unlockedTransactiedatum && (
+                                        <div className="text-[10px] text-slate-400 tabular-nums">
+                                          {formatDutchDate(
+                                            parcel.unlockedTransactiedatum
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  ) : needsUnlock ? (
+                                    <button
+                                      type="button"
+                                      disabled={bulkUnlockMutation.isPending}
+                                      onClick={() => handleUnlockItems([parcel])}
+                                      className={cn(
+                                        "inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer md:h-7",
+                                        parcel.hasUnreadMutation
+                                          ? "bg-amber-600 text-white hover:bg-amber-700"
+                                          : "border border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800"
+                                      )}
+                                    >
+                                      <Lock
+                                        className="h-3 w-3"
+                                        strokeWidth={1.75}
+                                      />
+                                      1 cr
+                                    </button>
+                                  ) : null}
+
+                                  <IconButton
+                                    tone="danger"
+                                    onClick={() =>
+                                      handleUnfollow(parcel.kadastraleAanduiding)
+                                    }
+                                    title="Stoppen met volgen"
+                                    className="md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
+                                  >
+                                    <Trash2
+                                      className="h-3.5 w-3.5"
+                                      strokeWidth={1.75}
+                                    />
+                                  </IconButton>
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
-            )}
-          </div>
+            </>
+          )}
         </section>
 
-        {/* RECHTERKOLOM: GPU Portefeuillekaart (altijd gemount voor snelle mobiele switch) */}
+        {/* RECHTERKOLOM: GPU Portefeuillekaart */}
         <section
           aria-label="Portefeuillekaart"
           className={cn(
@@ -706,7 +853,7 @@ export function PortfolioDashboard() {
             onOneClickUnlockMutation={(parcel) => handleUnlockItems([parcel])}
           />
 
-          {/* Bovenbalk op de kaart: mobiel '← Lijst' knop links + 'Luchtfoto' rechts */}
+          {/* Bovenbalk op de kaart */}
           <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-center justify-between gap-2">
             <button
               type="button"

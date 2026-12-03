@@ -15,10 +15,10 @@ import type {
 import type { PdokLookupDoc, SelectedParcel } from "@/lib/pdok/types";
 import type { PortfolioParcelItem } from "@/lib/data/types";
 import type {
-  AreaChildItem,
   AreaDetails,
   AreaLevel,
 } from "@/lib/areas/types";
+import type { PrioritizedAreaParcel } from "@/lib/areas/parcel-sorting";
 import {
   fetchAreaLookup,
   useFollowAreaMutation,
@@ -48,6 +48,7 @@ export function KaartExplorer() {
   );
   const [activeArea, setActiveArea] = React.useState<AreaDetails | null>(null);
   const [isNavigatingArea, setIsNavigatingArea] = React.useState(false);
+  const [unlockingCode, setUnlockingCode] = React.useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = React.useState<{
     type: "success" | "error";
     message: string;
@@ -282,57 +283,83 @@ export function KaartExplorer() {
     [followedAreaCodes, followAreaMutation, unfollowAreaMutation]
   );
 
-  const handleSelectAllLinkedParcels = React.useCallback((area: AreaDetails) => {
-    const linked = area.linkedParcels ?? [];
-    if (linked.length === 0) return;
+  const handleFocusAreaParcel = React.useCallback(
+    (parcel: PrioritizedAreaParcel) => {
+      mapRef.current?.flyTo(parcel.centroidLngLat, 18.2);
+    },
+    []
+  );
 
-    setSelectedMap((prev) => {
-      const next = new Map(prev);
-      for (const p of linked) {
-        const parts = p.kadastraleAanduiding.split("-");
-        const mercator = lngLatToWebMercator(
-          p.centroidLngLat[0],
-          p.centroidLngLat[1]
-        );
-        next.set(p.kadastraleAanduiding, {
-          kadastraleAanduiding: p.kadastraleAanduiding,
-          akrGemeenteCode: parts[0],
-          sectie: parts[1],
-          perceelnummer: parts[2] ? Number.parseInt(parts[2], 10) : undefined,
-          kadastraleGemeente: area.gemeenteName ?? undefined,
-          bagAdres: p.bagAdres,
-          postcode: p.postcode,
-          huisnummer: p.huisnummer,
-          centroidLngLat: p.centroidLngLat,
-          centroidMercator: mercator,
-          selectedAt: Date.now(),
-        });
-      }
-      return next;
-    });
+  const handleUnlockAreaParcel = React.useCallback(
+    (parcel: PrioritizedAreaParcel) => {
+      setActionFeedback(null);
+      setUnlockingCode(parcel.kadastraleAanduiding);
+      const mercator = lngLatToWebMercator(
+        parcel.centroidLngLat[0],
+        parcel.centroidLngLat[1]
+      );
+      bulkUnlockMutation.mutate(
+        [
+          {
+            kadastraleAanduiding: parcel.kadastraleAanduiding,
+            bagAdres: parcel.bagAdres,
+            postcode: parcel.postcode,
+            huisnummer: parcel.huisnummer,
+            centroidMercator: mercator,
+          },
+        ],
+        {
+          onSuccess: (res) => {
+            setEphemeralUnlocks((prev) => {
+              const next = { ...prev };
+              for (const item of res.results) {
+                if (item.koopsomCents != null) {
+                  next[item.kadastraleAanduiding] = {
+                    koopsomCents: item.koopsomCents,
+                    transactiedatum: item.transactiedatum,
+                  };
+                }
+              }
+              return next;
+            });
+            setActionFeedback({
+              type: "success",
+              message: `Koopsom voor ${parcel.bagAdres} opgehaald (${res.creditsChargedTotal} cr · saldo ${res.newCreditsBalance} cr).`,
+            });
+          },
+          onError: (err) => {
+            setActionFeedback({ type: "error", message: err.message });
+          },
+          onSettled: () => {
+            setUnlockingCode(null);
+          },
+        }
+      );
+    },
+    [bulkUnlockMutation]
+  );
 
-    setActiveArea(null);
-    mapRef.current?.flyTo(area.centroidLngLat, 17.8);
-  }, []);
-
-  const handleSelectAddressChild = React.useCallback((child: AreaChildItem) => {
-    if (!child.centroidLngLat) return;
-    const lngLat = child.centroidLngLat;
-    const mercator = lngLatToWebMercator(lngLat[0], lngLat[1]);
-    const codes = child.linkedParcelCodes ?? [];
-
-    if (codes.length > 0) {
+  const handleSelectAreaParcelsGroup = React.useCallback(
+    (parcels: PrioritizedAreaParcel[]) => {
+      if (parcels.length === 0) return;
       setSelectedMap((prev) => {
         const next = new Map(prev);
-        for (const code of codes) {
-          const parts = code.split("-");
-          next.set(code, {
-            kadastraleAanduiding: code,
+        for (const p of parcels) {
+          const parts = p.kadastraleAanduiding.split("-");
+          const mercator = lngLatToWebMercator(
+            p.centroidLngLat[0],
+            p.centroidLngLat[1]
+          );
+          next.set(p.kadastraleAanduiding, {
+            kadastraleAanduiding: p.kadastraleAanduiding,
             akrGemeenteCode: parts[0],
             sectie: parts[1],
             perceelnummer: parts[2] ? Number.parseInt(parts[2], 10) : undefined,
-            bagAdres: child.name,
-            centroidLngLat: lngLat,
+            kadastraleGemeente: activeArea?.gemeenteName ?? undefined,
+            bagAdres: p.bagAdres,
+            postcode: p.postcode ?? undefined,
+            huisnummer: p.huisnummer ?? undefined,
+            centroidLngLat: p.centroidLngLat,
             centroidMercator: mercator,
             selectedAt: Date.now(),
           });
@@ -340,9 +367,9 @@ export function KaartExplorer() {
         return next;
       });
       setActiveArea(null);
-    }
-    mapRef.current?.flyTo(lngLat, 18.2);
-  }, []);
+    },
+    [activeArea?.gemeenteName]
+  );
 
   const handleSelectLocation = React.useCallback(
     ({ lngLat, lookup }: { lngLat: [number, number]; lookup: PdokLookupDoc }) => {
@@ -690,10 +717,15 @@ export function KaartExplorer() {
                   followAreaMutation.isPending || unfollowAreaMutation.isPending
                 }
                 isNavigating={isNavigatingArea}
+                portfolioParcels={portfolioData?.parcels ?? []}
+                ephemeralUnlocks={ephemeralUnlocks}
+                unlockingCode={unlockingCode}
+                isBulkUnlockPending={bulkUnlockMutation.isPending}
                 onToggleFollow={handleToggleFollowArea}
                 onNavigateToArea={handleNavigateToArea}
-                onSelectAddressChild={handleSelectAddressChild}
-                onSelectAllLinkedParcels={handleSelectAllLinkedParcels}
+                onFocusParcel={handleFocusAreaParcel}
+                onUnlockParcel={handleUnlockAreaParcel}
+                onSelectParcelsGroup={handleSelectAreaParcelsGroup}
                 onClose={() => setActiveArea(null)}
               />
             ) : (

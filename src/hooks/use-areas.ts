@@ -5,6 +5,7 @@ import type {
   AreaChildItem,
   AreaDetails,
   AreaLevel,
+  AreaLinkedParcel,
   FollowedAreaItem,
   SearchLevelFilter,
   UnifiedSearchResult,
@@ -16,6 +17,12 @@ export const AREA_QUERY_KEYS = {
     ["area-search", q, level] as const,
   children: (level: AreaLevel | null, code: string | null) =>
     ["area-children", level, code] as const,
+  parcels: (
+    level: AreaLevel | null,
+    code: string | null,
+    q: string,
+    limit: number
+  ) => ["area-parcels", level, code, q, limit] as const,
 };
 
 export async function fetchAreaSearch(
@@ -83,6 +90,40 @@ export function useAreaChildrenQuery(
     },
     enabled: Boolean(level && code && level !== "buurt"),
     staleTime: 10 * 60 * 1000,
+  });
+}
+
+export function useAreaParcelsQuery(
+  level: AreaLevel | null,
+  code: string | null,
+  query = "",
+  limit = 40
+) {
+  const trimmedQ = query.trim();
+  return useQuery<{
+    parcels: AreaLinkedParcel[];
+    totalFound: number;
+    hasMore: boolean;
+  }>({
+    queryKey: AREA_QUERY_KEYS.parcels(level, code, trimmedQ, limit),
+    queryFn: async ({ signal }) => {
+      const params = new URLSearchParams({
+        level: level!,
+        code: code!,
+        limit: String(limit),
+      });
+      if (trimmedQ.length >= 2) {
+        params.set("q", trimmedQ);
+      }
+      const res = await fetch(`/api/areas/parcels?${params.toString()}`, {
+        signal,
+      });
+      if (!res.ok) throw new Error("Kon percelen in gebied niet laden");
+      return res.json();
+    },
+    enabled: Boolean(level && code),
+    staleTime: 5 * 60 * 1000,
+    placeholderData: (prev) => prev,
   });
 }
 

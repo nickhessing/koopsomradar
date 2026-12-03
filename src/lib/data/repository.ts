@@ -746,12 +746,12 @@ function createSeededDemoStore(): DemoStore {
       postcode: "1012JG",
       huisnummer: "152",
       lngLat: [4.89485, 52.37352],
-      koopsomCents: 68_500_000, // € 685.000 (middengroen #22c55e)
+      koopsomCents: 68_500_000, // € 685.000 (eerder gekocht + nieuwe mutatie)
       txDate: "2023-05-12",
       rechtDate: "2023-05-15",
-      actualiteit: "2023-05-15T00:00:00.000Z",
+      actualiteit: "2026-12-01T07:30:00.000Z",
       unlocked: true,
-      hasUnreadMutation: false,
+      hasUnreadMutation: true,
     },
     {
       code: "ASD04-F-7143",
@@ -1012,8 +1012,12 @@ class InMemoryDemoRepository implements PortfolioRepository {
   async getAllFollowedParcels(userId: string): Promise<PortfolioParcelItem[]> {
     const store = getDemoStore();
     const user = this.getOrCreateUser(userId);
+    const allCodes = new Set<string>([
+      ...user.followed.keys(),
+      ...user.unlocked.keys(),
+    ]);
     const items: PortfolioParcelItem[] = [];
-    for (const code of user.followed.keys()) {
+    for (const code of allCodes) {
       const record = store.parcelsByCode.get(code);
       if (record) items.push(this.toItem(user, record));
     }

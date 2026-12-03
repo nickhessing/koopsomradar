@@ -5,30 +5,46 @@ import {
   Bell,
   Check,
   ChevronRight,
-  Layers,
   Loader2,
   Search,
   X,
 } from "lucide-react";
 import {
   AREA_LEVEL_META,
-  type AreaChildItem,
   type AreaDetails,
   type AreaLevel,
 } from "@/lib/areas/types";
+import type { PortfolioParcelItem } from "@/lib/data/types";
+import type { PrioritizedAreaParcel } from "@/lib/areas/parcel-sorting";
 import { useAreaChildrenQuery } from "@/hooks/use-areas";
-import { Button, IconButton, ResponsiveSheet } from "@/components/ui";
+import { AreaParcelsList } from "@/components/areas/area-parcels-list";
+import {
+  Button,
+  IconButton,
+  ResponsiveSheet,
+  SegmentedControl,
+} from "@/components/ui";
 import { cn, formatEuroFromCents } from "@/lib/utils";
+
+type AreaPanelTab = "parcels" | "subareas";
 
 interface AreaPanelProps {
   area: AreaDetails;
   isFollowed: boolean;
   isFollowPending?: boolean;
   isNavigating?: boolean;
+  portfolioParcels: PortfolioParcelItem[];
+  ephemeralUnlocks?: Record<
+    string,
+    { koopsomCents: number; transactiedatum: string | null }
+  >;
+  unlockingCode?: string | null;
+  isBulkUnlockPending?: boolean;
   onToggleFollow: (area: AreaDetails) => void;
   onNavigateToArea: (level: AreaLevel, code: string) => void;
-  onSelectAddressChild?: (child: AreaChildItem) => void;
-  onSelectAllLinkedParcels?: (area: AreaDetails) => void;
+  onFocusParcel: (parcel: PrioritizedAreaParcel) => void;
+  onUnlockParcel: (parcel: PrioritizedAreaParcel) => void;
+  onSelectParcelsGroup: (parcels: PrioritizedAreaParcel[]) => void;
   onClose: () => void;
 }
 
@@ -37,25 +53,45 @@ export function AreaPanel({
   isFollowed,
   isFollowPending = false,
   isNavigating = false,
+  portfolioParcels,
+  ephemeralUnlocks,
+  unlockingCode = null,
+  isBulkUnlockPending = false,
   onToggleFollow,
   onNavigateToArea,
-  onSelectAddressChild,
-  onSelectAllLinkedParcels,
+  onFocusParcel,
+  onUnlockParcel,
+  onSelectParcelsGroup,
   onClose,
 }: AreaPanelProps) {
-  const [filterState, setFilterState] = React.useState<{
-    areaCode: string;
-    query: string;
-  }>({ areaCode: area.areaCode, query: "" });
+  const hasSubAreas =
+    area.level === "gemeente" ||
+    area.level === "wijk" ||
+    area.level === "postcode4";
 
+  const [tabState, setTabState] = React.useState<{
+    areaCode: string;
+    tab: AreaPanelTab;
+    childFilter: string;
+  }>({
+    areaCode: area.areaCode,
+    tab: "parcels",
+    childFilter: "",
+  });
+
+  const activeTab: AreaPanelTab =
+    tabState.areaCode === area.areaCode && hasSubAreas
+      ? tabState.tab
+      : "parcels";
   const childFilter =
-    filterState.areaCode === area.areaCode ? filterState.query : "";
-  const setChildFilter = (query: string) =>
-    setFilterState({ areaCode: area.areaCode, query });
+    tabState.areaCode === area.areaCode ? tabState.childFilter : "";
 
   const meta = AREA_LEVEL_META[area.level];
   const { data: childrenData, isLoading: isChildrenLoading } =
-    useAreaChildrenQuery(area.level, area.areaCode);
+    useAreaChildrenQuery(
+      hasSubAreas ? area.level : null,
+      hasSubAreas ? area.areaCode : null
+    );
 
   const children = React.useMemo(
     () => childrenData?.children ?? [],
@@ -72,12 +108,10 @@ export function AreaPanel({
     );
   }, [children, childFilter]);
 
-  const linkedCount = area.linkedParcels?.length ?? 0;
-
   return (
     <ResponsiveSheet ariaLabel={`Gebied ${area.name}`}>
       {/* Header + Klikbare hiërarchie-breadcrumbs */}
-      <div className="border-b border-slate-100 px-4 pt-2.5 pb-3 md:pt-3.5">
+      <div className="shrink-0 border-b border-slate-100 px-4 pt-2.5 pb-3 md:pt-3.5">
         {area.breadcrumbs.length > 1 && (
           <nav
             aria-label="Gebiedshiërarchie"
@@ -125,10 +159,7 @@ export function AreaPanel({
             </p>
           </div>
 
-          <IconButton
-            onClick={onClose}
-            aria-label="Gebiedspaneel sluiten"
-          >
+          <IconButton onClick={onClose} aria-label="Gebiedspaneel sluiten">
             <X className="h-4 w-4" strokeWidth={1.75} />
           </IconButton>
         </div>
@@ -137,7 +168,7 @@ export function AreaPanel({
         {(area.stats.woningvoorraad != null ||
           area.stats.aantalInwoners != null ||
           area.stats.gemiddeldeWozEuro != null) && (
-          <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 tabular-nums">
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 tabular-nums">
             {area.stats.woningvoorraad != null && (
               <span>
                 <strong className="font-mono font-medium text-slate-800">
@@ -165,8 +196,8 @@ export function AreaPanel({
           </div>
         )}
 
-        {/* Primaire acties: Volg gebied + (voor PC6) selecteer alle percelen */}
-        <div className="mt-3 flex items-center gap-2">
+        {/* Volg gebied knop */}
+        <div className="mt-3">
           <Button
             type="button"
             id="btn-follow-area"
@@ -174,7 +205,7 @@ export function AreaPanel({
             size="sm"
             disabled={isFollowPending}
             onClick={() => onToggleFollow(area)}
-            className="h-9 flex-1 rounded-xl"
+            className="w-full"
           >
             {isFollowPending ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -183,53 +214,71 @@ export function AreaPanel({
             ) : (
               <Bell className="h-3.5 w-3.5" strokeWidth={1.75} />
             )}
-            {isFollowed ? "Gebied gevolgd" : `Volg ${meta.shortLabel.toLowerCase()}`}
+            {isFollowed
+              ? "Gebied gevolgd"
+              : `Volg ${meta.shortLabel.toLowerCase()}`}
           </Button>
-
-          {area.level === "postcode6" &&
-            linkedCount > 0 &&
-            onSelectAllLinkedParcels && (
-              <Button
-                type="button"
-                id="btn-select-pc6-parcels"
-                variant="outline"
-                size="sm"
-                onClick={() => onSelectAllLinkedParcels(area)}
-                className="h-9 rounded-xl"
-              >
-                <Layers className="h-3.5 w-3.5" strokeWidth={1.75} />
-                {linkedCount} percelen
-              </Button>
-            )}
         </div>
+
+        {/* Tab-switcher tussen Percelen (4-traps geprioriteerd) & Onderliggende gebieden */}
+        {hasSubAreas && meta.childLabel && (
+          <SegmentedControl<AreaPanelTab>
+            ariaLabel="Gebiedsweergave"
+            value={activeTab}
+            onChange={(nextTab) =>
+              setTabState({
+                areaCode: area.areaCode,
+                tab: nextTab,
+                childFilter,
+              })
+            }
+            className="mt-2.5 w-full"
+            options={[
+              { id: "parcels", label: "Percelen" },
+              {
+                id: "subareas",
+                label: meta.childLabel,
+                count: !isChildrenLoading ? children.length : undefined,
+              },
+            ]}
+          />
+        )}
       </div>
 
-      {/* Interactieve drill-down naar onderliggende niveaus */}
-      {meta.childLabel && (
+      {/* Inhoud: 4-traps Percelenlijst OF Subgebieden drill-down */}
+      {activeTab === "parcels" ? (
+        <AreaParcelsList
+          area={area}
+          portfolioParcels={portfolioParcels}
+          ephemeralUnlocks={ephemeralUnlocks}
+          unlockingCode={unlockingCode}
+          isBulkUnlockPending={isBulkUnlockPending}
+          onFocusParcel={onFocusParcel}
+          onUnlockSingle={onUnlockParcel}
+          onSelectGroup={onSelectParcelsGroup}
+        />
+      ) : (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5">
-            <span className="text-[11px] font-medium text-slate-500">
-              {meta.childLabel}
-              {!isChildrenLoading && children.length > 0 && (
-                <span className="ml-1.5 font-mono text-slate-400 tabular-nums">
-                  {children.length}
-                </span>
-              )}
-            </span>
-
-            {children.length > 6 && (
-              <div className="relative w-36">
-                <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-slate-400" />
+          {children.length > 6 && (
+            <div className="border-b border-slate-100 px-4 py-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
                   value={childFilter}
-                  onChange={(e) => setChildFilter(e.target.value)}
-                  placeholder="Filter..."
-                  className="h-6 w-full rounded-md border border-slate-200/80 bg-slate-50/70 pr-2 pl-6 text-[11px] text-slate-800 placeholder:text-slate-400 focus:border-slate-300 focus:bg-white focus:outline-none"
+                  onChange={(e) =>
+                    setTabState({
+                      areaCode: area.areaCode,
+                      tab: "subareas",
+                      childFilter: e.target.value,
+                    })
+                  }
+                  placeholder={`Filter ${meta.childLabel?.toLowerCase()}...`}
+                  className="h-8 w-full rounded-lg border border-slate-200/80 bg-slate-50/70 pr-2.5 pl-8 text-[16px] text-slate-800 placeholder:text-slate-400 focus:border-slate-300 focus:bg-white focus:outline-none md:text-xs"
                 />
               </div>
-            )}
-          </div>
+            </div>
+          )}
 
           <div className="flex-1 overflow-y-auto">
             {isChildrenLoading ? (
@@ -239,7 +288,7 @@ export function AreaPanel({
               </div>
             ) : filteredChildren.length === 0 ? (
               <div className="px-4 py-6 text-center text-xs text-slate-400">
-                Geen {meta.childLabel.toLowerCase()} gevonden.
+                Geen {meta.childLabel?.toLowerCase()} gevonden.
               </div>
             ) : (
               <ul className="divide-y divide-slate-100">
@@ -248,9 +297,7 @@ export function AreaPanel({
                     <button
                       type="button"
                       onClick={() => {
-                        if (child.level === "adres") {
-                          onSelectAddressChild?.(child);
-                        } else {
+                        if (child.level !== "adres") {
                           onNavigateToArea(child.level, child.areaCode);
                         }
                       }}
