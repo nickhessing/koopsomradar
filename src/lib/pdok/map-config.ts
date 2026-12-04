@@ -39,6 +39,8 @@ export const BRK_LAYER_IDS = {
   GRENS_VOORLOPIG: "brk-grens-voorlopig",
   GRENS_DEFINITIEF: "brk-grens-definitief",
   PERCEEL_SELECTED_OUTLINE: "brk-perceel-selected-outline",
+  PERCEEL_ACTIVE_SELECTION_HALO: "brk-perceel-active-selection-halo",
+  PERCEEL_ACTIVE_SELECTION_OUTLINE: "brk-perceel-active-selection-outline",
   PERCEEL_MUTATION_PULSE_OUTLINE: "brk-perceel-mutation-pulse-outline",
   PERCEEL_LABEL: "brk-perceel-label",
 } as const;
@@ -464,6 +466,10 @@ export function buildOverviewPointColorExpression(
     buildPriceInterpolateExpression(["get", "priceEuro"], stops),
     ["==", ["get", "isUnlocked"], 1],
     "#94a3b8",
+    ["==", ["get", "isFollowed"], 1],
+    "#2563eb",
+    ["==", ["get", "isSelected"], 1],
+    "#7c3aed",
     "#2563eb",
   ] as ExpressionSpecification;
 }
@@ -472,9 +478,10 @@ export function buildOverviewPointColorExpression(
  * Data-driven GPU Styling in MapLibre:
  * - Knipperend perceel (`has_unread_mutation`): opvallende amber basis onder de pulse-laag
  * - Ontgrendelde koopsom: dynamische 5-staps GPU `interpolate` o.b.v. zichtbare kaart-viewport
- * - Gevolgd zonder koopsom: neutraal blauw `#2563eb`
- * - Actieve kaartselectie: blauw `#3b82f6`
- * - Hover via `feature-state`: subtiel lichtblauw `#60a5fa`
+ * - Gevolgd zonder koopsom: helder blauw `#2563eb`
+ * - Aangeklikt / geselecteerd perceel: opvallend paars/violet `#8b5cf6` (duidelijk anders dan blauw)
+ *   + dubbele contrast-selectierand (wit + dik paars) bovenop elke vulling (ook bij gevolgde/ontgrendelde percelen)
+ * - Hover via `feature-state`: subtiel lichtpaars `#a78bfa`
  */
 export function buildParcelFillColorExpression(
   state: ParcelLayerVisualState
@@ -514,14 +521,14 @@ export function buildParcelFillColorExpression(
   if (selectedIds.length > 0) {
     cases.push(
       ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", selectedIds]],
-      "#3b82f6"
+      "#8b5cf6"
     );
   }
 
   cases.push(
     ["boolean", ["feature-state", "hover"], false],
-    "#60a5fa",
-    "rgba(37, 99, 235, 0)"
+    "#a78bfa",
+    "rgba(139, 92, 246, 0)"
   );
 
   return cases as ExpressionSpecification;
@@ -542,7 +549,7 @@ export function buildParcelFillOpacityExpression(
   if (mutationIds.length > 0) {
     cases.push(
       ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", mutationIds]],
-      0.24
+      0.26
     );
   }
 
@@ -557,20 +564,20 @@ export function buildParcelFillOpacityExpression(
   if (followedIds.length > 0) {
     cases.push(
       ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", followedIds]],
-      0.3
+      0.28
     );
   }
 
   if (selectedIds.length > 0) {
     cases.push(
       ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", selectedIds]],
-      0.26
+      0.38
     );
   }
 
   cases.push(
     ["boolean", ["feature-state", "hover"], false],
-    0.18,
+    0.2,
     0.0
   );
 
@@ -582,11 +589,7 @@ export function buildSelectedOutlineFilter(
 ): ExpressionSpecification {
   const unlockedCodes = Object.keys(state.unlockedPriceMap ?? {});
   const combined = Array.from(
-    new Set([
-      ...state.selectedIds,
-      ...state.followedIds,
-      ...unlockedCodes,
-    ])
+    new Set([...state.followedIds, ...unlockedCodes])
   );
   if (combined.length === 0) {
     return ["==", KADASTRALE_AANDUIDING_EXPR, "__NONE__"];
@@ -594,20 +597,22 @@ export function buildSelectedOutlineFilter(
   return ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", combined]];
 }
 
+export function buildActiveSelectionFilter(
+  selectedIds: string[] = []
+): ExpressionSpecification {
+  if (selectedIds.length === 0) {
+    return ["==", KADASTRALE_AANDUIDING_EXPR, "__NONE__"];
+  }
+  return ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", selectedIds]];
+}
+
 export function buildSelectedOutlineColorExpression(
   state: ParcelLayerVisualState,
   isAerial: boolean
 ): ExpressionSpecification | string {
-  const fallback = isAerial ? "#60a5fa" : "#1d4ed8";
+  const followedStroke = isAerial ? "#60a5fa" : "#1d4ed8";
   const unlockedCodes = Object.keys(state.unlockedPriceMap ?? {});
   const cases: unknown[] = ["case"];
-
-  if (state.selectedIds.length > 0) {
-    cases.push(
-      ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", state.selectedIds]],
-      fallback
-    );
-  }
 
   if (unlockedCodes.length > 0) {
     cases.push(
@@ -617,10 +622,10 @@ export function buildSelectedOutlineColorExpression(
   }
 
   if (cases.length === 1) {
-    return fallback;
+    return followedStroke;
   }
 
-  cases.push(fallback);
+  cases.push(followedStroke);
   return cases as ExpressionSpecification;
 }
 
@@ -849,7 +854,49 @@ export function ensureBrkCadastralLayers(
       filter: buildSelectedOutlineFilter(state),
       paint: {
         "line-color": buildSelectedOutlineColorExpression(state, isAerial),
-        "line-width": ["interpolate", ["linear"], ["zoom"], 16, 2.0, 18, 2.8, 20, 3.4],
+        "line-width": ["interpolate", ["linear"], ["zoom"], 16, 1.8, 18, 2.4, 20, 3.0],
+      },
+    });
+  }
+
+  // Dubbele selectie-accentrand: witte contrastrand + opvallende paarse rand zodat
+  // aangeklikte percelen altijd direct loskomen van gevolgde (blauwe) en ontgrendelde (groene) percelen.
+  if (!map.getLayer(BRK_LAYER_IDS.PERCEEL_ACTIVE_SELECTION_HALO)) {
+    map.addLayer({
+      id: BRK_LAYER_IDS.PERCEEL_ACTIVE_SELECTION_HALO,
+      type: "line",
+      source: BRK_SOURCE_ID,
+      "source-layer": "perceel",
+      minzoom: MIN_PARCEL_INTERACTION_ZOOM,
+      filter: buildActiveSelectionFilter(state.selectedIds),
+      layout: {
+        "line-join": "round",
+        "line-cap": "round",
+      },
+      paint: {
+        "line-color": isAerial
+          ? "rgba(15, 23, 42, 0.9)"
+          : "rgba(255, 255, 255, 0.94)",
+        "line-width": ["interpolate", ["linear"], ["zoom"], 16, 5.2, 18, 6.4, 20, 7.6],
+      },
+    });
+  }
+
+  if (!map.getLayer(BRK_LAYER_IDS.PERCEEL_ACTIVE_SELECTION_OUTLINE)) {
+    map.addLayer({
+      id: BRK_LAYER_IDS.PERCEEL_ACTIVE_SELECTION_OUTLINE,
+      type: "line",
+      source: BRK_SOURCE_ID,
+      "source-layer": "perceel",
+      minzoom: MIN_PARCEL_INTERACTION_ZOOM,
+      filter: buildActiveSelectionFilter(state.selectedIds),
+      layout: {
+        "line-join": "round",
+        "line-cap": "round",
+      },
+      paint: {
+        "line-color": isAerial ? "#c084fc" : "#7c3aed",
+        "line-width": ["interpolate", ["linear"], ["zoom"], 16, 3.0, 18, 3.8, 20, 4.6],
       },
     });
   }
@@ -925,6 +972,30 @@ export function syncParcelSelectionLayers(
       BRK_LAYER_IDS.PERCEEL_SELECTED_OUTLINE,
       "line-color",
       buildSelectedOutlineColorExpression(state, isAerial)
+    );
+  }
+
+  const activeSelectionFilter = buildActiveSelectionFilter(state.selectedIds);
+  if (map.getLayer(BRK_LAYER_IDS.PERCEEL_ACTIVE_SELECTION_HALO)) {
+    map.setFilter(
+      BRK_LAYER_IDS.PERCEEL_ACTIVE_SELECTION_HALO,
+      activeSelectionFilter
+    );
+    map.setPaintProperty(
+      BRK_LAYER_IDS.PERCEEL_ACTIVE_SELECTION_HALO,
+      "line-color",
+      isAerial ? "rgba(15, 23, 42, 0.9)" : "rgba(255, 255, 255, 0.94)"
+    );
+  }
+  if (map.getLayer(BRK_LAYER_IDS.PERCEEL_ACTIVE_SELECTION_OUTLINE)) {
+    map.setFilter(
+      BRK_LAYER_IDS.PERCEEL_ACTIVE_SELECTION_OUTLINE,
+      activeSelectionFilter
+    );
+    map.setPaintProperty(
+      BRK_LAYER_IDS.PERCEEL_ACTIVE_SELECTION_OUTLINE,
+      "line-color",
+      isAerial ? "#c084fc" : "#7c3aed"
     );
   }
 
@@ -1157,14 +1228,16 @@ export function ensureOverviewLayers(
           ["linear"],
           ["zoom"],
           10,
-          11,
+          ["case", ["==", ["get", "isSelected"], 1], 14, 11],
           14,
-          15,
+          ["case", ["==", ["get", "isSelected"], 1], 19, 15],
           16.9,
-          20,
+          ["case", ["==", ["get", "isSelected"], 1], 24, 20],
         ],
         "circle-color": [
           "case",
+          ["==", ["get", "isSelected"], 1],
+          "#7c3aed",
           ["==", ["get", "hasMutation"], 1],
           "#f59e0b",
           ["==", ["get", "isUnlocked"], 1],
@@ -1173,6 +1246,8 @@ export function ensureOverviewLayers(
         ],
         "circle-opacity": [
           "case",
+          ["==", ["get", "isSelected"], 1],
+          0.34,
           ["==", ["get", "hasMutation"], 1],
           0.38,
           0.16,
@@ -1181,7 +1256,7 @@ export function ensureOverviewLayers(
     });
   }
 
-  // 5. Individuele perceelmarker met identieke kleurcode (amber / groenschaal / blauw)
+  // 5. Individuele perceelmarker met identieke kleurcode (amber / groenschaal / blauw / paars aangeklikt)
   if (!map.getLayer(OVERVIEW_LAYER_IDS.POINT_CIRCLE)) {
     map.addLayer({
       id: OVERVIEW_LAYER_IDS.POINT_CIRCLE,
@@ -1195,15 +1270,25 @@ export function ensureOverviewLayers(
           ["linear"],
           ["zoom"],
           10,
-          6,
+          ["case", ["==", ["get", "isSelected"], 1], 7.5, 6],
           14,
-          8,
+          ["case", ["==", ["get", "isSelected"], 1], 9.5, 8],
           16.9,
-          10.5,
+          ["case", ["==", ["get", "isSelected"], 1], 12, 10.5],
         ],
         "circle-color": buildOverviewPointColorExpression(priceStops),
-        "circle-stroke-width": 2.2,
-        "circle-stroke-color": "#ffffff",
+        "circle-stroke-width": [
+          "case",
+          ["==", ["get", "isSelected"], 1],
+          3.4,
+          2.2,
+        ],
+        "circle-stroke-color": [
+          "case",
+          ["==", ["get", "isSelected"], 1],
+          isAerial ? "#c084fc" : "#7c3aed",
+          "#ffffff",
+        ],
       },
     });
   }

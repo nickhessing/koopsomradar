@@ -112,13 +112,21 @@ export function SelectionPanel({
       {/* Header */}
       <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5 md:py-3">
         <div className="min-w-0">
-          <h2 className="text-[13px] font-semibold tracking-tight text-slate-900">
-            {selectedParcels.length > 0
-              ? `${selectedParcels.length} ${
-                  selectedParcels.length === 1 ? "perceel" : "percelen"
-                }`
-              : "Gevonden locatie"}
-          </h2>
+          <div className="flex items-center gap-2">
+            {selectedParcels.length > 0 && (
+              <span
+                aria-hidden="true"
+                className="h-2.5 w-2.5 shrink-0 rounded-full bg-violet-600 ring-2 ring-violet-200"
+              />
+            )}
+            <h2 className="text-[13px] font-semibold tracking-tight text-slate-900">
+              {selectedParcels.length > 0
+                ? `${selectedParcels.length} ${
+                    selectedParcels.length === 1 ? "perceel" : "percelen"
+                  } aangeklikt`
+                : "Gevonden locatie"}
+            </h2>
+          </div>
           {(totalPerceelM2 > 0 || totalWoonM2 > 0) && (
             <p className="mt-0.5 font-mono text-[11px] text-slate-400 tabular-nums">
               {totalPerceelM2 > 0 ? `Perceel ${formatAreaM2(totalPerceelM2)}` : ""}
@@ -230,7 +238,7 @@ export function SelectionPanel({
                   ? "unlocked"
                   : isFollowed
                     ? "followed"
-                    : "neutral";
+                    : "selected";
 
               return (
                 <li

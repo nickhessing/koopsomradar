@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "npm run sync:worker && prisma generate && next build",
+    "build": "npm run sync:worker && prisma generate && npm run db:migrate:deploy && next build",
     "start": "next start",
     "lint": "eslint",
     "sync:worker": "cp node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs public/maplibre-gl-worker.mjs",
@@ -12,6 +12,7 @@
     "db:validate": "prisma validate",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
+    "db:migrate:deploy": "node scripts/run-migrations.mjs",
     "db:push": "prisma db push",
     "design:snapshots": "python3 scripts/capture-design-snapshots.py"
   },

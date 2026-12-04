@@ -1342,19 +1342,45 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
             </div>
           ) : hoveredInfo ? (
             <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200/80 bg-white/95 px-3 py-1.5 text-xs shadow-[0_4px_16px_rgba(15,23,42,0.08)] backdrop-blur-md">
-              <span
-                className={cn(
-                  "h-2 w-2 rounded-full",
-                  hoveredInfo.mutationParcel
-                    ? "bg-amber-500"
-                    : hoveredInfo.unlockedKoopsomCents != null
-                      ? "bg-emerald-600"
-                      : "bg-blue-600"
-                )}
-              />
-              <span className="font-mono text-[11px] font-medium text-slate-900">
-                {hoveredInfo.kadastraleAanduiding}
-              </span>
+              {(() => {
+                const isHoveredSelected = selectedIds.includes(
+                  hoveredInfo.kadastraleAanduiding
+                );
+                const isHoveredFollowed = followedIds.includes(
+                  hoveredInfo.kadastraleAanduiding
+                );
+                return (
+                  <>
+                    <span
+                      className={cn(
+                        "h-2 w-2 rounded-full",
+                        hoveredInfo.mutationParcel
+                          ? "bg-amber-500"
+                          : hoveredInfo.unlockedKoopsomCents != null
+                            ? "bg-emerald-600"
+                            : isHoveredSelected && !isHoveredFollowed
+                              ? "bg-violet-600 ring-2 ring-violet-200"
+                              : isHoveredFollowed
+                                ? "bg-blue-600"
+                                : "bg-violet-400"
+                      )}
+                    />
+                    <span className="font-mono text-[11px] font-medium text-slate-900">
+                      {hoveredInfo.kadastraleAanduiding}
+                    </span>
+                    {isHoveredSelected && (
+                      <span className="rounded bg-violet-50 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700">
+                        Aangeklikt
+                      </span>
+                    )}
+                    {isHoveredFollowed && (
+                      <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700">
+                        Gevolgd
+                      </span>
+                    )}
+                  </>
+                );
+              })()}
               <EnergyLabelBadge
                 label={hoveredInfo.energielabel}
                 validUntil={hoveredInfo.energielabelGeldigTot}
@@ -1479,6 +1505,10 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
 
               {/* Rij 2: Status + dynamische 5-staps gradient */}
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <span className="flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-full bg-violet-600 ring-2 ring-violet-200" />
+                  Aangeklikt
+                </span>
                 <span className="flex items-center gap-1.5">
                   <span className="h-2 w-2 rounded-full bg-blue-600" />
                   Gevolgd

@@ -995,7 +995,7 @@ export function PortfolioDashboard() {
                                 className={cn(
                                   "group relative flex items-start justify-between gap-3 px-4 py-3.5 transition-colors",
                                   isFocused
-                                    ? "bg-slate-50"
+                                    ? "bg-violet-50/75 shadow-[inset_3px_0_0_#7c3aed]"
                                     : parcel.hasUnreadMutation
                                       ? "bg-amber-50/35 hover:bg-amber-50/60"
                                       : "hover:bg-slate-50/70"

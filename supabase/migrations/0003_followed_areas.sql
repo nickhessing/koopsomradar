@@ -32,7 +32,12 @@ ALTER TABLE followed_areas ENABLE ROW LEVEL SECURITY;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (
+  IF EXISTS (
+    SELECT 1
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'auth' AND p.proname = 'uid'
+  ) AND NOT EXISTS (
     SELECT 1 FROM pg_policies WHERE tablename = 'followed_areas' AND policyname = 'followed_areas_owner_all'
   ) THEN
     CREATE POLICY followed_areas_owner_all ON followed_areas

@@ -9,6 +9,7 @@ const badgeVariants = cva(
       variant: {
         default: "bg-slate-100 text-slate-600",
         blue: "bg-blue-50 text-blue-700",
+        violet: "bg-violet-50 text-violet-700",
         emerald: "bg-emerald-50 text-emerald-700",
         amber: "bg-amber-50 text-amber-800",
         red: "bg-red-50 text-red-700",
@@ -31,7 +32,12 @@ export function Badge({ className, variant, ...props }: BadgeProps) {
   );
 }
 
-export type StatusDotTone = "followed" | "unlocked" | "mutation" | "neutral";
+export type StatusDotTone =
+  | "selected"
+  | "followed"
+  | "unlocked"
+  | "mutation"
+  | "neutral";
 
 export function StatusDot({
   tone = "neutral",
@@ -50,6 +56,7 @@ export function StatusDot({
         tone === "mutation" && "bg-amber-500",
         tone === "unlocked" && "bg-emerald-600",
         tone === "followed" && "bg-blue-600",
+        tone === "selected" && "bg-violet-600 ring-2 ring-violet-200",
         tone === "neutral" && "bg-slate-300",
         pulse && "animate-pulse",
         className
