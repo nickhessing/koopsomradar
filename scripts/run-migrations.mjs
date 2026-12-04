@@ -60,6 +60,54 @@ function resolveMigrationDatabaseUrl() {
   return null;
 }
 
+function withConnectTimeout(rawUrl, seconds = 30) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.searchParams.has("connect_timeout")) {
+      parsed.searchParams.set("connect_timeout", String(seconds));
+    }
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+function isTransientConnectionError(err) {
+  const msg = String(err?.message ?? err ?? "");
+  const code = String(err?.errorCode ?? err?.code ?? "");
+  return (
+    code === "P1001" ||
+    code === "P1002" ||
+    /Can't reach database server|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up/i.test(
+      msg
+    )
+  );
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function withRetry(label, fn, maxAttempts = 4) {
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientConnectionError(err) || attempt === maxAttempts) {
+        throw err;
+      }
+      const delayMs = 2000 * Math.pow(2, attempt - 1);
+      console.warn(
+        `[migrations] ${label} mislukt (poging ${attempt}/${maxAttempts}, serverless DB start mogelijk op) — nieuwe poging over ${delayMs / 1000}s...`
+      );
+      await sleep(delayMs);
+    }
+  }
+  throw lastErr;
+}
+
 function getPrismaBinPath() {
   const localBin = path.join(
     ROOT_DIR,
@@ -106,6 +154,8 @@ async function main() {
     return;
   }
 
+  const dbUrl = withConnectTimeout(resolved.url, 30);
+
   const sqlFiles = fs
     .readdirSync(MIGRATIONS_DIR)
     .filter((f) => f.endsWith(".sql"))
@@ -121,18 +171,20 @@ async function main() {
   );
 
   const prisma = new PrismaClient({
-    datasources: { db: { url: resolved.url } },
+    datasources: { db: { url: dbUrl } },
   });
 
   try {
-    // 1. Zorg dat de tracking-tabel bestaat
-    await prisma.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS _koopsomradar_migrations (
-        filename TEXT PRIMARY KEY,
-        checksum TEXT NOT NULL,
-        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
-    `);
+    // 1. Zorg dat de tracking-tabel bestaat (met retry voor serverless Postgres cold starts)
+    await withRetry("Verbinding maken met database", async () => {
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS _koopsomradar_migrations (
+          filename TEXT PRIMARY KEY,
+          checksum TEXT NOT NULL,
+          applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+    });
 
     const appliedRows = await prisma.$queryRawUnsafe(`
       SELECT filename, checksum FROM _koopsomradar_migrations ORDER BY filename ASC;
@@ -154,7 +206,7 @@ async function main() {
         .digest("hex");
 
       console.log(`[migrations] Uitvoeren: ${filename}...`);
-      executeSqlFile(fullPath, resolved.url);
+      await withRetry(`Migratie ${filename}`, () => executeSqlFile(fullPath, dbUrl));
 
       await prisma.$executeRaw`
         INSERT INTO _koopsomradar_migrations (filename, checksum)

@@ -1,4 +1,4 @@
-name: CI — Build, Tests & Plain-Postgres Migrations
+name: CI/CD — Verify & Production DB Migrations
 
 on:
   push:
@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
-    # Exacte kale PostgreSQL 16 (zonder PostGIS) — 1-op-1 gelijk aan Vercel / Prisma Postgres
+    # Kale PostgreSQL 16 (zonder PostGIS) — 1-op-1 gelijk aan Vercel / Prisma Postgres
     services:
       postgres:
         image: postgres:16-alpine
@@ -65,5 +65,41 @@ jobs:
       - name: ESLint
         run: npm run lint
 
-      - name: Production build (incl. db:migrate:deploy)
+      - name: Production build
         run: npm run build
+
+  # Officiële Prisma + Vercel industrie-standaard:
+  # Voer productiemigraties uit als losse CD-stap in GitHub Actions (ná geslaagde verify),
+  # NIET in Vercel's `next build`. Koppel dit als Vercel Deployment Check voor veilige releases.
+  migrate_production:
+    name: Production DB Migrations
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Apply production database migrations
+        env:
+          DIRECT_URL: ${{ secrets.DIRECT_URL }}
+          POSTGRES_URL: ${{ secrets.POSTGRES_URL }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ -z "$DIRECT_URL" ] && [ -z "$POSTGRES_URL" ] && [ -z "$DATABASE_URL" ]; then
+            echo "[migrations] Geen GitHub Secret (DIRECT_URL / POSTGRES_URL / DATABASE_URL) ingesteld — stap overgeslagen."
+            echo "[migrations] Voeg DIRECT_URL of POSTGRES_URL toe onder GitHub Settings -> Secrets and variables -> Actions."
+            exit 0
+          fi
+          npm run db:migrate:deploy

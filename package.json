@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "npm run sync:worker && prisma generate && npm run db:migrate:deploy && next build",
+    "build": "npm run sync:worker && prisma generate && next build",
     "start": "next start",
     "lint": "eslint",
     "test": "node --test tests/*.test.mjs",
