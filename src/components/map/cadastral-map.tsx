@@ -113,6 +113,7 @@ interface HoveredInfo {
   woonOppervlakteM2?: number | null;
   unlockedKoopsomCents?: number | null;
   unlockedTransactiedatum?: string | null;
+  latestTransactiedatum?: string | null;
   mutationParcel?: PortfolioParcelItem;
   isOverviewPoint?: boolean;
 }
@@ -727,6 +728,11 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               unlockedTransactiedatum:
                 portfolioEntry?.unlockedTransactiedatum ??
                 (String(props.transactiedatum ?? "") || null),
+              latestTransactiedatum:
+                portfolioEntry?.latestTransactiedatum ??
+                (String(props.latestTransactiedatum ?? "") ||
+                  String(props.transactiedatum ?? "") ||
+                  null),
               mutationParcel,
               isOverviewPoint: true,
             });
@@ -812,6 +818,10 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
                 unlockedKoopsomCents: portfolioEntry?.unlockedKoopsomCents ?? null,
                 unlockedTransactiedatum:
                   portfolioEntry?.unlockedTransactiedatum ?? null,
+                latestTransactiedatum:
+                  portfolioEntry?.latestTransactiedatum ??
+                  portfolioEntry?.unlockedTransactiedatum ??
+                  null,
                 mutationParcel,
               });
             }
@@ -1160,7 +1170,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
 
         {/* Laden / Foutmelding overlay */}
         {isStyleLoading && (
-          <div className="pointer-events-none absolute top-4 left-1/2 z-20 -translate-x-1/2">
+          <div className="pointer-events-none absolute top-16 left-1/2 z-20 -translate-x-1/2">
             <div className="flex items-center gap-2 rounded-full border border-slate-200/80 bg-white/95 px-3.5 py-1.5 text-xs font-medium text-slate-600 shadow-sm backdrop-blur-md">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-500" strokeWidth={1.75} />
               Kaart laden...
@@ -1190,10 +1200,11 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
                   {hoveredInfo.kadastraleAanduiding}
                 </span>
                 {" · "}
-                Nieuwe kadastrale mutatie op{" "}
+                Nieuwe verkooptransactie op{" "}
                 <strong className="font-semibold text-slate-900">
                   {formatDutchDate(
-                    hoveredInfo.mutationParcel.actualiteitRechtensituatie
+                    hoveredInfo.mutationParcel.latestTransactiedatum ??
+                      hoveredInfo.mutationParcel.actualiteitRechtensituatie
                   )}
                 </strong>
                 .{" "}
@@ -1280,7 +1291,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
                   Binnen {formatAreaM2(hoveredInfo.woonOppervlakteM2)}
                 </span>
               ) : null}
-              {hoveredInfo.unlockedKoopsomCents != null && (
+              {hoveredInfo.unlockedKoopsomCents != null ? (
                 <span className="font-mono text-[11px] font-semibold text-emerald-700 tabular-nums">
                   {formatEuroFromCents(hoveredInfo.unlockedKoopsomCents)}
                   {(() => {
@@ -1306,7 +1317,11 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
                     ? ` · ${formatDutchDate(hoveredInfo.unlockedTransactiedatum)}`
                     : ""}
                 </span>
-              )}
+              ) : hoveredInfo.latestTransactiedatum ? (
+                <span className="font-mono text-[11px] font-medium text-slate-700 tabular-nums">
+                  Laatste transactie {formatDutchDate(hoveredInfo.latestTransactiedatum)}
+                </span>
+              ) : null}
             </div>
           ) : null}
 

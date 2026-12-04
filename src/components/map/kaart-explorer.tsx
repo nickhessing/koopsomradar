@@ -6,7 +6,7 @@ import { AddressSearch } from "./address-search";
 import { AreaPanel } from "./area-panel";
 import { CadastralMap, type CadastralMapHandle } from "./cadastral-map";
 import { SelectionPanel } from "./selection-panel";
-import { FeedbackBanner, LegalFooter } from "@/components/ui";
+import { FeedbackBanner, LegalFooter, PeriodTimeline } from "@/components/ui";
 import type {
   InteractionMode,
   MapAreaOverlayItem,
@@ -32,7 +32,16 @@ import {
   useUnfollowParcelsMutation,
 } from "@/hooks/use-portfolio";
 import { cn, lngLatToWebMercator } from "@/lib/utils";
-import { useMapPreferences, useSelectedParcels } from "@/lib/map-preferences";
+import {
+  useMapPreferences,
+  usePeriodFilter,
+  useSelectedParcels,
+} from "@/lib/map-preferences";
+import {
+  getEffectiveTransactionDate,
+  isDateInPeriod,
+  isPeriodFilterActive,
+} from "@/lib/period-filter";
 
 interface ActionFeedbackState {
   type: "success" | "error";
@@ -57,6 +66,7 @@ export function KaartExplorer() {
 
   const { basemapMode, colorMetric, setBasemapMode, setColorMetric } =
     useMapPreferences();
+  const { periodFilter, setPeriodFilter } = usePeriodFilter();
   const [interactionMode, setInteractionMode] =
     React.useState<InteractionMode>("click");
   const { selectedParcels, selectedMap, setSelectedMap } = useSelectedParcels();
@@ -242,6 +252,76 @@ export function KaartExplorer() {
     return () => controller.abort();
   }, [selectedMap, setSelectedMap]);
 
+  // Haal automatisch via Altum AI 0-credit ping de laatste transactiedatum op voor geselecteerde percelen
+  const requestedPingCodesRef = React.useRef<Set<string>>(new Set());
+  React.useEffect(() => {
+    const missing: SelectedParcel[] = [];
+    for (const p of selectedMap.values()) {
+      if (
+        p.latestTransactiedatum === undefined &&
+        !requestedPingCodesRef.current.has(p.kadastraleAanduiding)
+      ) {
+        missing.push(p);
+      }
+    }
+    if (missing.length === 0) return;
+
+    const batch = missing.slice(0, 50);
+    for (const p of batch) {
+      requestedPingCodesRef.current.add(p.kadastraleAanduiding);
+    }
+
+    const controller = new AbortController();
+    fetch("/api/transactions/ping", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        parcels: batch.map((p) => ({
+          kadastraleAanduiding: p.kadastraleAanduiding,
+          bagAdres: p.bagAdres ?? null,
+          postcode: p.postcode ?? null,
+          huisnummer: p.huisnummer ?? null,
+          centroidLngLat: p.centroidLngLat,
+        })),
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          payload: {
+            results?: Array<{
+              kadastraleAanduiding: string;
+              latestTransactiedatum: string | null;
+            }>;
+          } | null
+        ) => {
+          if (!payload?.results?.length) return;
+          setSelectedMap((prev) => {
+            let changed = false;
+            const next = new Map(prev);
+            for (const r of payload.results!) {
+              const cur = next.get(r.kadastraleAanduiding);
+              if (!cur) continue;
+              if (cur.latestTransactiedatum !== r.latestTransactiedatum) {
+                changed = true;
+                next.set(r.kadastraleAanduiding, {
+                  ...cur,
+                  latestTransactiedatum: r.latestTransactiedatum,
+                });
+              }
+            }
+            return changed ? next : prev;
+          });
+        }
+      )
+      .catch(() => {
+        // Negeer netwerk/abort-fouten geruisloos
+      });
+
+    return () => controller.abort();
+  }, [selectedMap, setSelectedMap]);
+
   const followedAreas = React.useMemo(
     () => followedAreasData?.areas ?? [],
     [followedAreasData?.areas]
@@ -302,6 +382,8 @@ export function KaartExplorer() {
           unlockedKoopsomCents: unlocked.koopsomCents,
           unlockedTransactiedatum: unlocked.transactiedatum,
           unlockedRechtensituatieDatum: unlocked.transactiedatum,
+          latestTransactiedatum:
+            unlocked.transactiedatum ?? sel?.latestTransactiedatum ?? null,
           actualiteitRechtensituatie: unlocked.transactiedatum,
           isFollowed: false,
           hasUnreadMutation: false,
@@ -324,6 +406,11 @@ export function KaartExplorer() {
             map[code].unlockedKoopsomCents ?? unlocked.koopsomCents,
           unlockedTransactiedatum:
             map[code].unlockedTransactiedatum ?? unlocked.transactiedatum,
+          latestTransactiedatum:
+            unlocked.transactiedatum ??
+            map[code].latestTransactiedatum ??
+            sel?.latestTransactiedatum ??
+            null,
           hasUnreadMutation: false,
         };
       }
@@ -339,30 +426,60 @@ export function KaartExplorer() {
     return set;
   }, [portfolioData?.parcels]);
 
-  const followedIdArray = React.useMemo(
-    () => Array.from(followedIds),
-    [followedIds]
-  );
+  const periodActive = isPeriodFilterActive(periodFilter);
+
+  const allTransactionDates = React.useMemo(() => {
+    const seen = new Set<string>();
+    const dates: Array<string | null> = [];
+    for (const item of Object.values(portfolioByCode)) {
+      seen.add(item.kadastraleAanduiding);
+      dates.push(getEffectiveTransactionDate(item));
+    }
+    for (const sel of selectedParcels) {
+      if (seen.has(sel.kadastraleAanduiding)) continue;
+      dates.push(sel.latestTransactiedatum ?? null);
+    }
+    return dates;
+  }, [portfolioByCode, selectedParcels]);
+
+  const mapVisiblePortfolioByCode = React.useMemo(() => {
+    if (!periodActive) return portfolioByCode;
+    const filtered: Record<string, PortfolioParcelItem> = {};
+    for (const [code, item] of Object.entries(portfolioByCode)) {
+      const effDate = getEffectiveTransactionDate(item);
+      if (isDateInPeriod(effDate, periodFilter)) {
+        filtered[code] = item;
+      }
+    }
+    return filtered;
+  }, [portfolioByCode, periodActive, periodFilter]);
+
+  const followedIdArray = React.useMemo(() => {
+    if (!periodActive) return Array.from(followedIds);
+    return Array.from(followedIds).filter((code) =>
+      Boolean(mapVisiblePortfolioByCode[code])
+    );
+  }, [followedIds, periodActive, mapVisiblePortfolioByCode]);
 
   const unlockedPriceMap = React.useMemo(() => {
     const out: Record<string, number> = {};
-    for (const [code, item] of Object.entries(portfolioByCode)) {
+    for (const [code, item] of Object.entries(mapVisiblePortfolioByCode)) {
       if (item.unlockedKoopsomCents != null) {
         out[code] = item.unlockedKoopsomCents / 100;
       }
     }
     return out;
-  }, [portfolioByCode]);
+  }, [mapVisiblePortfolioByCode]);
 
   const mutationParcels = React.useMemo(() => {
     const out: Record<string, PortfolioParcelItem> = {};
-    for (const p of portfolioData?.parcels ?? []) {
+    for (const p of Object.values(mapVisiblePortfolioByCode)) {
       if (p.hasUnreadMutation) {
         out[p.kadastraleAanduiding] = p;
       }
     }
     return out;
-  }, [portfolioData?.parcels]);
+  }, [mapVisiblePortfolioByCode]);
 
   const selectedIds = React.useMemo(
     () => Array.from(selectedMap.keys()),
@@ -378,6 +495,7 @@ export function KaartExplorer() {
         centroidLngLat: [number, number];
         unlockedKoopsomCents?: number | null;
         unlockedTransactiedatum?: string | null;
+        latestTransactiedatum?: string | null;
         perceelOppervlakteM2?: number | null;
         woonOppervlakteM2?: number | null;
         hasUnreadMutation?: boolean;
@@ -386,13 +504,14 @@ export function KaartExplorer() {
       }
     >();
 
-    for (const item of Object.values(portfolioByCode)) {
+    for (const item of Object.values(mapVisiblePortfolioByCode)) {
       byCode.set(item.kadastraleAanduiding, {
         kadastraleAanduiding: item.kadastraleAanduiding,
         bagAdres: item.bagAdres,
         centroidLngLat: item.centroidLngLat,
         unlockedKoopsomCents: item.unlockedKoopsomCents,
         unlockedTransactiedatum: item.unlockedTransactiedatum,
+        latestTransactiedatum: item.latestTransactiedatum,
         perceelOppervlakteM2: item.perceelOppervlakteM2,
         woonOppervlakteM2: item.woonOppervlakteM2,
         hasUnreadMutation: item.hasUnreadMutation,
@@ -403,12 +522,19 @@ export function KaartExplorer() {
 
     for (const sel of selectedParcels) {
       if (!byCode.has(sel.kadastraleAanduiding)) {
+        if (
+          periodActive &&
+          !isDateInPeriod(sel.latestTransactiedatum ?? null, periodFilter)
+        ) {
+          continue;
+        }
         byCode.set(sel.kadastraleAanduiding, {
           kadastraleAanduiding: sel.kadastraleAanduiding,
           bagAdres: sel.bagAdres ?? null,
           centroidLngLat: sel.centroidLngLat,
           unlockedKoopsomCents: null,
           unlockedTransactiedatum: null,
+          latestTransactiedatum: sel.latestTransactiedatum ?? null,
           perceelOppervlakteM2: sel.oppervlakte ?? null,
           woonOppervlakteM2: sel.woonOppervlakteM2 ?? null,
           hasUnreadMutation: false,
@@ -419,7 +545,20 @@ export function KaartExplorer() {
     }
 
     return Array.from(byCode.values());
-  }, [portfolioByCode, selectedParcels, selectedMap, followedIds]);
+  }, [
+    mapVisiblePortfolioByCode,
+    selectedParcels,
+    selectedMap,
+    followedIds,
+    periodActive,
+    periodFilter,
+  ]);
+
+  const periodMatchCounts = React.useMemo(() => {
+    const total = Object.keys(portfolioByCode).length;
+    const matched = Object.keys(mapVisiblePortfolioByCode).length;
+    return { matched, total };
+  }, [portfolioByCode, mapVisiblePortfolioByCode]);
 
   const handleSelectArea = React.useCallback((area: AreaDetails) => {
     setActiveArea(area);
@@ -965,13 +1104,25 @@ export function KaartExplorer() {
           </div>
         )}
 
-        {/* Bovenste bedieningslaag: mobiel gestapeld (full-width zoekbalk + compacte pill), desktop links/rechts */}
+        {/* Bovenste bedieningslaag: mobiel gestapeld (full-width zoekbalk + compacte periode & controls), desktop links/rechts */}
         <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-2 md:flex-row md:items-start md:justify-between md:gap-3">
-          {/* Links / Boven: Hiërarchische zoekbalk */}
-          <div className="pointer-events-auto relative z-30 w-full md:max-w-[400px]">
-            <AddressSearch
-              onSelectLocation={handleSelectLocation}
-              onSelectArea={handleSelectArea}
+          {/* Links / Boven: Hiërarchische zoekbalk + Periode-tijdsbalk */}
+          <div className="pointer-events-auto relative z-30 flex w-full flex-col items-start gap-2 md:w-auto md:flex-row md:items-center">
+            <div className="w-full md:w-[360px] lg:w-[400px]">
+              <AddressSearch
+                onSelectLocation={handleSelectLocation}
+                onSelectArea={handleSelectArea}
+              />
+            </div>
+
+            <PeriodTimeline
+              value={periodFilter}
+              onChange={setPeriodFilter}
+              transactionDates={allTransactionDates}
+              matchedCount={periodMatchCounts.matched}
+              totalCount={periodMatchCounts.total}
+              align="left"
+              compact
             />
           </div>
 
@@ -1033,6 +1184,7 @@ export function KaartExplorer() {
                 isNavigating={isNavigatingArea}
                 portfolioParcels={portfolioData?.parcels ?? []}
                 ephemeralUnlocks={ephemeralUnlocks}
+                periodFilter={periodFilter}
                 unlockingCode={unlockingCode}
                 isBulkUnlockPending={bulkUnlockMutation.isPending}
                 onToggleFollow={handleToggleFollowArea}

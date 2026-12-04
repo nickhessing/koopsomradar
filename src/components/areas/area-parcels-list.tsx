@@ -21,6 +21,7 @@ import {
   formatEuroFromCents,
   formatEuroPerM2,
 } from "@/lib/utils";
+import type { PeriodFilterValue } from "@/lib/period-filter";
 
 export interface AreaParcelsListProps {
   area: {
@@ -40,6 +41,7 @@ export interface AreaParcelsListProps {
       woonOppervlakteM2?: number | null;
     }
   >;
+  periodFilter?: PeriodFilterValue;
   unlockingCode?: string | null;
   isBulkUnlockPending?: boolean;
   onFocusParcel: (parcel: PrioritizedAreaParcel) => void;
@@ -51,6 +53,7 @@ export function AreaParcelsList({
   area,
   portfolioParcels,
   ephemeralUnlocks,
+  periodFilter,
   unlockingCode = null,
   isBulkUnlockPending = false,
   onFocusParcel,
@@ -103,8 +106,9 @@ export function AreaParcelsList({
         discoveredParcels: data?.parcels ?? [],
         ephemeralUnlocks,
         searchFilter: query,
+        periodFilter,
       }),
-    [area, portfolioParcels, data?.parcels, ephemeralUnlocks, query]
+    [area, portfolioParcels, data?.parcels, ephemeralUnlocks, query, periodFilter]
   );
 
   const totalAreaAddresses = data?.totalFound ?? 0;
@@ -262,14 +266,22 @@ export function AreaParcelsList({
                                 )}
                               {(parcel.tier === "bought_mutation" ||
                                 parcel.tier === "mutation") &&
-                                parcel.actualiteitRechtensituatie && (
-                                  <span className="font-medium text-amber-700">
-                                    · Mutatie{" "}
-                                    {formatDutchDate(
+                              (parcel.latestTransactiedatum ||
+                                parcel.actualiteitRechtensituatie) ? (
+                                <span className="font-medium text-amber-700 tabular-nums">
+                                  · Transactie{" "}
+                                  {formatDutchDate(
+                                    parcel.latestTransactiedatum ??
                                       parcel.actualiteitRechtensituatie
-                                    )}
-                                  </span>
-                                )}
+                                  )}
+                                </span>
+                              ) : parcel.tier === "area_parcel" &&
+                                parcel.latestTransactiedatum ? (
+                                <span className="font-medium text-slate-600 tabular-nums">
+                                  · Transactie{" "}
+                                  {formatDutchDate(parcel.latestTransactiedatum)}
+                                </span>
+                              ) : null}
                             </div>
                           </button>
 
@@ -308,10 +320,12 @@ export function AreaParcelsList({
                                   }
                                   return null;
                                 })()}
-                                {parcel.unlockedTransactiedatum && (
+                                {(parcel.unlockedTransactiedatum ||
+                                  parcel.latestTransactiedatum) && (
                                   <div className="text-[10px] text-slate-400 tabular-nums">
                                     {formatDutchDate(
-                                      parcel.unlockedTransactiedatum
+                                      parcel.unlockedTransactiedatum ??
+                                        parcel.latestTransactiedatum
                                     )}
                                   </div>
                                 )}
@@ -391,10 +405,11 @@ export function AreaParcelsList({
                                 {parcel.unlockedTransactiedatum
                                   ? ` (${formatDutchDate(parcel.unlockedTransactiedatum)})`
                                   : ""}
-                                . Er is een nieuwe kadastrale mutatie geregistreerd op{" "}
+                                . Er is een nieuwe verkooptransactie geregistreerd op{" "}
                                 <strong className="text-amber-800">
                                   {formatDutchDate(
-                                    parcel.actualiteitRechtensituatie
+                                    parcel.latestTransactiedatum ??
+                                      parcel.actualiteitRechtensituatie
                                   )}
                                 </strong>
                                 .
@@ -418,10 +433,11 @@ export function AreaParcelsList({
                             )}
                             {parcel.tier === "mutation" && (
                               <p className="leading-relaxed">
-                                Nieuwe kadastrale mutatie geregistreerd op{" "}
+                                Nieuwe verkooptransactie geregistreerd op{" "}
                                 <strong className="text-amber-800">
                                   {formatDutchDate(
-                                    parcel.actualiteitRechtensituatie
+                                    parcel.latestTransactiedatum ??
+                                      parcel.actualiteitRechtensituatie
                                   )}
                                 </strong>
                                 . Haal direct de actuele koopsom op voor 1 credit.
@@ -433,8 +449,18 @@ export function AreaParcelsList({
                                 <span className="font-mono text-slate-800">
                                   {parcel.kadastraleAanduiding}
                                 </span>{" "}
-                                in {area.name}. Koop direct de meest recente
-                                koopsom voor 1 credit.
+                                in {area.name}
+                                {parcel.latestTransactiedatum ? (
+                                  <>
+                                    {" · "}laatste transactie op{" "}
+                                    <strong className="text-slate-900">
+                                      {formatDutchDate(
+                                        parcel.latestTransactiedatum
+                                      )}
+                                    </strong>
+                                  </>
+                                ) : null}
+                                . Koop direct de meest recente koopsom voor 1 credit.
                               </p>
                             )}
                           </div>

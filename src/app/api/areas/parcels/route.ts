@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { fetchAreaParcels } from "@/lib/areas/pdok-cbs";
+import { AltumTransactionService } from "@/lib/altum/service";
 import type { AreaLevel } from "@/lib/areas/types";
 
 const ALLOWED_LEVELS = new Set<AreaLevel>([
@@ -43,11 +44,36 @@ export async function GET(request: NextRequest) {
       signal: request.signal,
     });
 
-    return NextResponse.json(result, {
-      headers: {
-        "Cache-Control": "public, s-maxage=600, stale-while-revalidate=3600",
-      },
+    // Verrijk alle gevonden percelen met laatste transactiedatum via Altum AI 0-credit ping
+    const pingMap = await AltumTransactionService.pingBatch(
+      result.parcels.slice(0, 50).map((p) => ({
+        kadastraleAanduiding: p.kadastraleAanduiding,
+        bagAdres: p.bagAdres,
+        postcode: p.postcode ?? null,
+        huisnummer: p.huisnummer ?? null,
+      })),
+      request.signal
+    );
+
+    const enrichedParcels = result.parcels.map((p) => {
+      const hit = pingMap.get(p.kadastraleAanduiding.trim().toUpperCase());
+      return {
+        ...p,
+        latestTransactiedatum: hit?.latestTransactiedatum ?? null,
+      };
     });
+
+    return NextResponse.json(
+      {
+        ...result,
+        parcels: enrichedParcels,
+      },
+      {
+        headers: {
+          "Cache-Control": "public, s-maxage=600, stale-while-revalidate=3600",
+        },
+      }
+    );
   } catch (err) {
     if ((err as Error).name === "AbortError") {
       return new NextResponse(null, { status: 499 });

@@ -46,6 +46,8 @@ export interface PortfolioParcelItem {
   unlockedKoopsomCents: number | null;
   unlockedTransactiedatum: string | null;
   unlockedRechtensituatieDatum: string | null;
+  /** Laatste geregistreerde transactiedatum (ISO YYYY-MM-DD) via Altum ping (0 credits) of ontgrendeling */
+  latestTransactiedatum: string | null;
   actualiteitRechtensituatie: string | null;
   isFollowed: boolean;
   hasUnreadMutation: boolean;

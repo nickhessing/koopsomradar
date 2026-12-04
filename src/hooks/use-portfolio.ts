@@ -134,6 +134,7 @@ export function useFollowParcelsMutation() {
             unlockedKoopsomCents: null,
             unlockedTransactiedatum: null,
             unlockedRechtensituatieDatum: null,
+            latestTransactiedatum: null,
             actualiteitRechtensituatie: null,
             isFollowed: true,
             hasUnreadMutation: false,

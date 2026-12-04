@@ -40,3 +40,8 @@ export {
   EmptyState,
   LegalFooter,
 } from "./page-shell";
+export {
+  PeriodTimeline,
+  type PeriodTimelineProps,
+} from "./period-timeline";
+

@@ -3,6 +3,7 @@ import pLimit from "p-limit";
 import { prisma } from "@/lib/prisma";
 import { getRuntimeDatabaseUrl } from "@/lib/env";
 import { KadasterService } from "@/lib/kadaster/service";
+import { AltumTransactionService } from "@/lib/altum/service";
 import { enrichParcelsSurfaceAreasBatch } from "@/lib/pdok/surface-area";
 import { DEMO_USER_ID } from "@/lib/auth/session";
 import { lngLatToWebMercator, webMercatorToLngLat } from "@/lib/utils";
@@ -71,6 +72,7 @@ interface RawPortfolioRow {
   unlocked_koopsom: bigint | number | null;
   unlocked_transactiedatum: Date | string | null;
   unlocked_rechtensituatie_datum: Date | string | null;
+  latest_transactiedatum: Date | string | null;
   actualiteit_rechtensituatie: Date | string | null;
   is_followed: boolean;
   has_unread_mutation: boolean;
@@ -92,6 +94,8 @@ function toIsoDateTime(val: Date | string | null | undefined): string | null {
 function mapRawRowToItem(row: RawPortfolioRow): PortfolioParcelItem {
   const x = Number(row.cx_3857);
   const y = Number(row.cy_3857);
+  const unlockedTx = toIsoDate(row.unlocked_transactiedatum);
+  const latestTx = toIsoDate(row.latest_transactiedatum) ?? unlockedTx;
   return {
     parcelId: row.parcel_id,
     kadastraleAanduiding: row.kadastrale_aanduiding,
@@ -108,8 +112,9 @@ function mapRawRowToItem(row: RawPortfolioRow): PortfolioParcelItem {
     centroidLngLat: webMercatorToLngLat(x, y),
     unlockedKoopsomCents:
       row.unlocked_koopsom != null ? Number(row.unlocked_koopsom) : null,
-    unlockedTransactiedatum: toIsoDate(row.unlocked_transactiedatum),
+    unlockedTransactiedatum: unlockedTx,
     unlockedRechtensituatieDatum: toIsoDate(row.unlocked_rechtensituatie_datum),
+    latestTransactiedatum: latestTx,
     actualiteitRechtensituatie: toIsoDateTime(row.actualiteit_rechtensituatie),
     isFollowed: Boolean(row.is_followed),
     hasUnreadMutation: Boolean(row.has_unread_mutation),
@@ -229,12 +234,28 @@ class PrismaPostGisRepository implements PortfolioRepository {
       }))
     );
 
+    // 0-credits transactiedatum-check via Altum AI (`POST /v2/transaction/ping`)
+    const altumPingMap = await AltumTransactionService.pingBatch(
+      deduped.map((item) => {
+        const surf = enrichedSurfaceMap.get(
+          item.kadastraleAanduiding.toUpperCase()
+        );
+        return {
+          kadastraleAanduiding: item.kadastraleAanduiding,
+          bagAdres: item.bagAdres ?? surf?.bagAdres ?? null,
+          postcode: item.postcode ?? surf?.postcode ?? null,
+          huisnummer: item.huisnummer ?? surf?.huisnummer ?? null,
+        };
+      })
+    );
+
     await prisma.$transaction(async (tx) => {
       for (const item of deduped) {
         const { x, y } = item.centroidMercator;
         const surf = enrichedSurfaceMap.get(
           item.kadastraleAanduiding.toUpperCase()
         );
+        const pingHit = altumPingMap.get(item.kadastraleAanduiding.toUpperCase());
         const perceelM2 =
           item.perceelOppervlakteM2 ?? surf?.perceelOppervlakteM2 ?? null;
         const woonM2 =
@@ -242,6 +263,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
         const bagAdres = item.bagAdres ?? surf?.bagAdres ?? null;
         const postcode = item.postcode ?? surf?.postcode ?? null;
         const huisnummer = item.huisnummer ?? surf?.huisnummer ?? null;
+        const latestTxDate = pingHit?.latestTransactiedatum ?? null;
 
         const parcelRows = await tx.$queryRaw<{ id: string }[]>`
           INSERT INTO parcels (
@@ -251,6 +273,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
             huisnummer,
             perceel_oppervlakte_m2,
             woon_oppervlakte_m2,
+            latest_transactiedatum,
             centroid
           )
           VALUES (
@@ -260,6 +283,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
             ${huisnummer},
             ${perceelM2},
             ${woonM2},
+            ${latestTxDate}::date,
             ST_SetSRID(ST_MakePoint(${x}, ${y}), 3857)
           )
           ON CONFLICT (kadastrale_aanduiding) DO UPDATE SET
@@ -267,7 +291,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
             postcode = COALESCE(EXCLUDED.postcode, parcels.postcode),
             huisnummer = COALESCE(EXCLUDED.huisnummer, parcels.huisnummer),
             perceel_oppervlakte_m2 = COALESCE(EXCLUDED.perceel_oppervlakte_m2, parcels.perceel_oppervlakte_m2),
-            woon_oppervlakte_m2 = COALESCE(EXCLUDED.woon_oppervlakte_m2, parcels.woon_oppervlakte_m2)
+            woon_oppervlakte_m2 = COALESCE(EXCLUDED.woon_oppervlakte_m2, parcels.woon_oppervlakte_m2),
+            latest_transactiedatum = COALESCE(EXCLUDED.latest_transactiedatum, parcels.latest_transactiedatum)
           RETURNING id::text AS id
         `;
         const parcelId = parcelRows[0].id;
@@ -331,6 +356,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
         unlocked.koopsom AS unlocked_koopsom,
         unlocked.transactiedatum AS unlocked_transactiedatum,
         unlocked.rechtensituatie_datum AS unlocked_rechtensituatie_datum,
+        p.latest_transactiedatum,
         p.actualiteit_rechtensituatie,
         true AS is_followed,
         fp.has_unread_mutation,
@@ -373,6 +399,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
         unlocked.koopsom AS unlocked_koopsom,
         unlocked.transactiedatum AS unlocked_transactiedatum,
         unlocked.rechtensituatie_datum AS unlocked_rechtensituatie_datum,
+        p.latest_transactiedatum,
         p.actualiteit_rechtensituatie,
         true AS is_followed,
         fp.has_unread_mutation,
@@ -415,6 +442,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
         unlocked.koopsom AS unlocked_koopsom,
         unlocked.transactiedatum AS unlocked_transactiedatum,
         unlocked.rechtensituatie_datum AS unlocked_rechtensituatie_datum,
+        p.latest_transactiedatum,
         p.actualiteit_rechtensituatie,
         (fp.id IS NOT NULL) AS is_followed,
         COALESCE(fp.has_unread_mutation, false) AS has_unread_mutation,
@@ -527,6 +555,9 @@ class PrismaPostGisRepository implements PortfolioRepository {
     interface PrecheckRow {
       parcel_id: string;
       kadastrale_aanduiding: string;
+      bag_adres: string | null;
+      postcode: string | null;
+      huisnummer: string | null;
       perceel_oppervlakte_m2: number | null;
       woon_oppervlakte_m2: number | null;
       has_unread_mutation: boolean;
@@ -544,6 +575,9 @@ class PrismaPostGisRepository implements PortfolioRepository {
       SELECT
         p.id::text AS parcel_id,
         p.kadastrale_aanduiding,
+        p.bag_adres,
+        p.postcode,
+        p.huisnummer,
         p.perceel_oppervlakte_m2,
         p.woon_oppervlakte_m2,
         COALESCE(fp.has_unread_mutation, false) AS has_unread_mutation,
@@ -686,9 +720,14 @@ class PrismaPostGisRepository implements PortfolioRepository {
               };
             }
 
-            // Anders: haal op bij KadasterService (met Redis lock `lock:kadaster:${code}`)
+            // Anders: haal op bij KadasterService / Altum (met Redis lock `lock:kadaster:${code}`)
             const koopsom = await KadasterService.getKoopsomLocked(
-              row.kadastrale_aanduiding
+              row.kadastrale_aanduiding,
+              {
+                bagAdres: row.bag_adres,
+                postcode: row.postcode,
+                huisnummer: row.huisnummer,
+              }
             );
 
             await prisma.$transaction(async (tx) => {
@@ -849,6 +888,7 @@ function createSeededDemoStore(): DemoStore {
     lngLat: [number, number];
     koopsomCents: number | null;
     txDate: string | null;
+    latestTxDate: string | null;
     rechtDate: string | null;
     actualiteit: string | null;
     unlocked: boolean;
@@ -864,6 +904,7 @@ function createSeededDemoStore(): DemoStore {
       lngLat: [4.89448, 52.37364],
       koopsomCents: 135_000_000, // € 1.350.000
       txDate: "2024-09-18",
+      latestTxDate: "2024-09-18",
       rechtDate: "2024-09-21",
       actualiteit: "2024-09-21T00:00:00.000Z",
       unlocked: true,
@@ -879,6 +920,7 @@ function createSeededDemoStore(): DemoStore {
       lngLat: [4.89485, 52.37352],
       koopsomCents: 68_500_000, // € 685.000 (eerder gekocht + nieuwe mutatie)
       txDate: "2023-05-12",
+      latestTxDate: "2026-11-29",
       rechtDate: "2023-05-15",
       actualiteit: "2026-12-01T07:30:00.000Z",
       unlocked: true,
@@ -894,6 +936,7 @@ function createSeededDemoStore(): DemoStore {
       lngLat: [4.89265, 52.37388],
       koopsomCents: 24_500_000, // € 245.000
       txDate: "2022-11-04",
+      latestTxDate: "2022-11-04",
       rechtDate: "2022-11-07",
       actualiteit: "2022-11-07T00:00:00.000Z",
       unlocked: true,
@@ -909,6 +952,7 @@ function createSeededDemoStore(): DemoStore {
       lngLat: [4.89455, 52.37282],
       koopsomCents: null,
       txDate: null,
+      latestTxDate: "2026-11-28",
       rechtDate: null,
       actualiteit: "2026-11-28T07:30:00.000Z",
       unlocked: false,
@@ -924,6 +968,7 @@ function createSeededDemoStore(): DemoStore {
       lngLat: [4.89368, 52.37272],
       koopsomCents: null,
       txDate: null,
+      latestTxDate: "2025-02-14",
       rechtDate: null,
       actualiteit: "2025-02-14T00:00:00.000Z",
       unlocked: false,
@@ -949,7 +994,7 @@ function createSeededDemoStore(): DemoStore {
       woonOppervlakteM2: s.woonOppervlakteM2,
       centroidMercator: pt,
       latestKoopsomCents: s.koopsomCents,
-      latestTransactiedatum: s.txDate,
+      latestTransactiedatum: s.latestTxDate,
       latestRechtensituatieDatum: s.rechtDate,
       actualiteitRechtensituatie: s.actualiteit,
     });
@@ -1030,6 +1075,8 @@ class InMemoryDemoRepository implements PortfolioRepository {
       unlockedKoopsomCents: unlockInfo?.koopsomCents ?? null,
       unlockedTransactiedatum: unlockInfo?.transactiedatum ?? null,
       unlockedRechtensituatieDatum: unlockInfo?.rechtensituatieDatum ?? null,
+      latestTransactiedatum:
+        parcel.latestTransactiedatum ?? unlockInfo?.transactiedatum ?? null,
       actualiteitRechtensituatie: parcel.actualiteitRechtensituatie,
       isFollowed: Boolean(followInfo),
       hasUnreadMutation: followInfo?.hasUnreadMutation ?? false,
@@ -1102,11 +1149,27 @@ class InMemoryDemoRepository implements PortfolioRepository {
       })
     );
 
+    const altumPingMap = await AltumTransactionService.pingBatch(
+      parcels
+        .map((input) => {
+          const code = input.kadastraleAanduiding.trim();
+          const surf = enrichedSurfaceMap.get(code.toUpperCase());
+          return {
+            kadastraleAanduiding: code,
+            bagAdres: input.bagAdres ?? surf?.bagAdres ?? null,
+            postcode: input.postcode ?? surf?.postcode ?? null,
+            huisnummer: input.huisnummer ?? surf?.huisnummer ?? null,
+          };
+        })
+        .filter((p) => Boolean(p.kadastraleAanduiding))
+    );
+
     const out: PortfolioParcelItem[] = [];
     for (const input of parcels) {
       const code = input.kadastraleAanduiding.trim();
       if (!code) continue;
       const surf = enrichedSurfaceMap.get(code.toUpperCase());
+      const pingHit = altumPingMap.get(code.toUpperCase());
       let record = store.parcelsByCode.get(code);
       if (!record) {
         record = {
@@ -1121,7 +1184,7 @@ class InMemoryDemoRepository implements PortfolioRepository {
             input.woonOppervlakteM2 ?? surf?.woonOppervlakteM2 ?? null,
           centroidMercator: input.centroidMercator,
           latestKoopsomCents: null,
-          latestTransactiedatum: null,
+          latestTransactiedatum: pingHit?.latestTransactiedatum ?? null,
           latestRechtensituatieDatum: null,
           actualiteitRechtensituatie: null,
         };
@@ -1144,6 +1207,9 @@ class InMemoryDemoRepository implements PortfolioRepository {
         if (record.woonOppervlakteM2 == null) {
           record.woonOppervlakteM2 =
             input.woonOppervlakteM2 ?? surf?.woonOppervlakteM2 ?? null;
+        }
+        if (!record.latestTransactiedatum && pingHit?.latestTransactiedatum) {
+          record.latestTransactiedatum = pingHit.latestTransactiedatum;
         }
       }
 
@@ -1375,7 +1441,12 @@ class InMemoryDemoRepository implements PortfolioRepository {
             }
 
             const koopsom = await KadasterService.getKoopsomLocked(
-              item.kadastraleAanduiding
+              item.kadastraleAanduiding,
+              {
+                bagAdres: record.bagAdres,
+                postcode: record.postcode,
+                huisnummer: record.huisnummer,
+              }
             );
 
             record.latestKoopsomCents = koopsom.koopsomCents;

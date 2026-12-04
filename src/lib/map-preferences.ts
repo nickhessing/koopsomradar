@@ -6,12 +6,19 @@ import {
 } from "@/lib/pdok/map-config";
 import type { UnifiedSearchResult } from "@/lib/areas/types";
 import type { SelectedParcel } from "@/lib/pdok/types";
+import {
+  DEFAULT_PERIOD_FILTER,
+  normalizeIsoDate,
+  type PeriodFilterValue,
+  type PeriodPreset,
+} from "@/lib/period-filter";
 
 const MAP_VIEW_STORAGE_KEY = "koopsomradar:map-view:v1";
 const MAP_PREFS_STORAGE_KEY = "koopsomradar:map-prefs:v1";
 const RECENT_SEARCHES_STORAGE_KEY = "koopsomradar:recent-searches:v1";
 const SELECTED_PARCELS_STORAGE_KEY = "koopsomradar:selected-parcels:v1";
 const DASHBOARD_UI_STORAGE_KEY = "koopsomradar:dashboard-ui:v1";
+const PERIOD_FILTER_STORAGE_KEY = "koopsomradar:period-filter:v1";
 
 const MAX_RECENT_SEARCHES = 6;
 
@@ -604,3 +611,109 @@ export function useDashboardUiState() {
     setActiveAreaCode,
   };
 }
+
+// =============================================================================
+// 6. Transactieperiode-filter (blijft bewaard tussen Kaart en Dashboard)
+// =============================================================================
+
+let cachedPeriodSnapshot: PeriodFilterValue = DEFAULT_PERIOD_FILTER;
+let cachedPeriodRaw: string | null = null;
+const periodListeners = new Set<() => void>();
+
+const VALID_PERIOD_PRESETS = new Set<PeriodPreset>([
+  "all",
+  "30d",
+  "3m",
+  "1y",
+  "3y",
+  "5y",
+  "ytd",
+  "custom",
+]);
+
+export function loadPeriodFilter(): PeriodFilterValue {
+  if (typeof window === "undefined") return DEFAULT_PERIOD_FILTER;
+  try {
+    const raw = window.localStorage.getItem(PERIOD_FILTER_STORAGE_KEY);
+    if (raw === cachedPeriodRaw) return cachedPeriodSnapshot;
+    cachedPeriodRaw = raw;
+    if (!raw) {
+      cachedPeriodSnapshot = DEFAULT_PERIOD_FILTER;
+      return cachedPeriodSnapshot;
+    }
+    const parsed = JSON.parse(raw) as Partial<PeriodFilterValue>;
+    const preset: PeriodPreset =
+      typeof parsed.preset === "string" &&
+      VALID_PERIOD_PRESETS.has(parsed.preset as PeriodPreset)
+        ? (parsed.preset as PeriodPreset)
+        : "all";
+    cachedPeriodSnapshot = {
+      preset,
+      from: preset === "custom" ? normalizeIsoDate(parsed.from) : null,
+      to: preset === "custom" ? normalizeIsoDate(parsed.to) : null,
+    };
+    return cachedPeriodSnapshot;
+  } catch {
+    return DEFAULT_PERIOD_FILTER;
+  }
+}
+
+export function savePeriodFilter(next: PeriodFilterValue): void {
+  if (typeof window === "undefined") return;
+  try {
+    const normalized: PeriodFilterValue = {
+      preset: next.preset,
+      from: next.preset === "custom" ? normalizeIsoDate(next.from) : null,
+      to: next.preset === "custom" ? normalizeIsoDate(next.to) : null,
+    };
+    const serialized = JSON.stringify(normalized);
+    cachedPeriodRaw = serialized;
+    cachedPeriodSnapshot = normalized;
+    window.localStorage.setItem(PERIOD_FILTER_STORAGE_KEY, serialized);
+    notifyListeners(periodListeners);
+  } catch {
+    // Negeer quota- of privacy-fouten
+  }
+}
+
+function subscribePeriodFilter(listener: () => void): () => void {
+  periodListeners.add(listener);
+  if (typeof window === "undefined") {
+    return () => {
+      periodListeners.delete(listener);
+    };
+  }
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === PERIOD_FILTER_STORAGE_KEY) {
+      cachedPeriodRaw = null;
+      listener();
+    }
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    periodListeners.delete(listener);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+function getServerPeriodFilterSnapshot(): PeriodFilterValue {
+  return DEFAULT_PERIOD_FILTER;
+}
+
+export function usePeriodFilter() {
+  const periodFilter = React.useSyncExternalStore(
+    subscribePeriodFilter,
+    loadPeriodFilter,
+    getServerPeriodFilterSnapshot
+  );
+
+  const setPeriodFilter = React.useCallback((next: PeriodFilterValue) => {
+    savePeriodFilter(next);
+  }, []);
+
+  return {
+    periodFilter,
+    setPeriodFilter,
+  };
+}
+

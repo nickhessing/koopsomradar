@@ -25,6 +25,7 @@ import {
   SegmentedControl,
 } from "@/components/ui";
 import { cn, formatEuroFromCents } from "@/lib/utils";
+import type { PeriodFilterValue } from "@/lib/period-filter";
 
 type AreaPanelTab = "parcels" | "subareas";
 
@@ -43,6 +44,7 @@ interface AreaPanelProps {
       woonOppervlakteM2?: number | null;
     }
   >;
+  periodFilter?: PeriodFilterValue;
   unlockingCode?: string | null;
   isBulkUnlockPending?: boolean;
   onToggleFollow: (area: AreaDetails) => void;
@@ -60,6 +62,7 @@ export function AreaPanel({
   isNavigating = false,
   portfolioParcels,
   ephemeralUnlocks,
+  periodFilter,
   unlockingCode = null,
   isBulkUnlockPending = false,
   onToggleFollow,
@@ -256,6 +259,7 @@ export function AreaPanel({
           area={area}
           portfolioParcels={portfolioParcels}
           ephemeralUnlocks={ephemeralUnlocks}
+          periodFilter={periodFilter}
           unlockingCode={unlockingCode}
           isBulkUnlockPending={isBulkUnlockPending}
           onFocusParcel={onFocusParcel}

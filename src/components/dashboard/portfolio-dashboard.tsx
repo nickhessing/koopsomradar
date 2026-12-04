@@ -53,6 +53,7 @@ import {
   FilterPills,
   IconButton,
   LegalFooter,
+  PeriodTimeline,
   SearchInput,
   SegmentedControl,
   StatusDot,
@@ -69,8 +70,14 @@ import {
 import {
   useDashboardUiState,
   useMapPreferences,
+  usePeriodFilter,
   type DashboardFilterTab,
 } from "@/lib/map-preferences";
+import {
+  getEffectiveTransactionDate,
+  isDateInPeriod,
+  isPeriodFilterActive,
+} from "@/lib/period-filter";
 
 type FilterTab = DashboardFilterTab;
 type MobileView = "list" | "map";
@@ -116,6 +123,7 @@ export function PortfolioDashboard() {
   const [mobileView, setMobileView] = React.useState<MobileView>("list");
   const { basemapMode, colorMetric, setBasemapMode, setColorMetric } =
     useMapPreferences();
+  const { periodFilter, setPeriodFilter } = usePeriodFilter();
   const { filterTab, activeAreaCode, setFilterTab, setActiveAreaCode } =
     useDashboardUiState();
   const [viewportBBox, setViewportBBox] = React.useState<ViewportBBox3857 | null>(
@@ -235,10 +243,27 @@ export function PortfolioDashboard() {
     [followedAreas, activeAreaCode]
   );
 
-  const mapParcels = React.useMemo(
-    () => (viewportData ? viewportData.parcels : allParcels),
-    [viewportData, allParcels]
+  const periodActive = isPeriodFilterActive(periodFilter);
+
+  const allTransactionDates = React.useMemo(
+    () => allParcels.map((p) => getEffectiveTransactionDate(p)),
+    [allParcels]
   );
+
+  const periodMatchedPortfolioCount = React.useMemo(() => {
+    if (!periodActive) return allParcels.length;
+    return allParcels.filter((p) =>
+      isDateInPeriod(getEffectiveTransactionDate(p), periodFilter)
+    ).length;
+  }, [allParcels, periodActive, periodFilter]);
+
+  const mapParcels = React.useMemo(() => {
+    const base = viewportData ? viewportData.parcels : allParcels;
+    if (!periodActive) return base;
+    return base.filter((p) =>
+      isDateInPeriod(getEffectiveTransactionDate(p), periodFilter)
+    );
+  }, [viewportData, allParcels, periodActive, periodFilter]);
 
   const followedIds = React.useMemo(
     () => mapParcels.map((p) => p.kadastraleAanduiding),
@@ -281,6 +306,7 @@ export function PortfolioDashboard() {
         centroidLngLat: p.centroidLngLat,
         unlockedKoopsomCents: p.unlockedKoopsomCents,
         unlockedTransactiedatum: p.unlockedTransactiedatum,
+        latestTransactiedatum: p.latestTransactiedatum,
         perceelOppervlakteM2: p.perceelOppervlakteM2,
         woonOppervlakteM2: p.woonOppervlakteM2,
         hasUnreadMutation: p.hasUnreadMutation,
@@ -306,6 +332,12 @@ export function PortfolioDashboard() {
     if (filterTab === "areas") return [];
     const q = searchQuery.trim().toLowerCase();
     return allParcels.filter((p) => {
+      if (
+        periodActive &&
+        !isDateInPeriod(getEffectiveTransactionDate(p), periodFilter)
+      ) {
+        return false;
+      }
       if (filterTab === "mutations" && !p.hasUnreadMutation) return false;
       if (filterTab === "unlocked" && p.unlockedKoopsomCents == null) return false;
       if (filterTab === "locked" && p.unlockedKoopsomCents != null) return false;
@@ -316,7 +348,7 @@ export function PortfolioDashboard() {
         (p.postcode ?? "").toLowerCase().includes(q)
       );
     });
-  }, [allParcels, filterTab, searchQuery]);
+  }, [allParcels, filterTab, searchQuery, periodActive, periodFilter]);
 
   const stats = React.useMemo(() => {
     let unlocked = 0;
@@ -638,6 +670,16 @@ export function PortfolioDashboard() {
                     <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
                   </IconButton>
                 </div>
+
+                <div className="mt-2.5">
+                  <PeriodTimeline
+                    value={periodFilter}
+                    onChange={setPeriodFilter}
+                    transactionDates={allTransactionDates}
+                    align="left"
+                    compact
+                  />
+                </div>
               </div>
 
               {feedback && (
@@ -655,6 +697,7 @@ export function PortfolioDashboard() {
               <AreaParcelsList
                 area={activeArea}
                 portfolioParcels={allParcels}
+                periodFilter={periodFilter}
                 unlockingCode={unlockingCode}
                 isBulkUnlockPending={bulkUnlockMutation.isPending}
                 onFocusParcel={handleFocusAreaParcel}
@@ -729,6 +772,19 @@ export function PortfolioDashboard() {
                     { id: "locked", label: "Gevolgd", count: stats.locked },
                   ]}
                 />
+
+                {/* Centrale Periode-tijdsbalk */}
+                <div className="mt-2.5 flex items-center justify-between gap-2">
+                  <PeriodTimeline
+                    value={periodFilter}
+                    onChange={setPeriodFilter}
+                    transactionDates={allTransactionDates}
+                    matchedCount={periodMatchedPortfolioCount}
+                    totalCount={allParcels.length}
+                    align="left"
+                    compact
+                  />
+                </div>
 
                 {unlockableFiltered.length > 0 && (
                   <div className="mt-2.5 flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
@@ -884,6 +940,8 @@ export function PortfolioDashboard() {
                               : parcel.unlockedKoopsomCents != null
                                 ? "unlocked"
                                 : "followed";
+                            const latestTxDate =
+                              getEffectiveTransactionDate(parcel);
 
                             return (
                               <li
@@ -938,14 +996,21 @@ export function PortfolioDashboard() {
                                           )}
                                         </span>
                                       )}
-                                    {parcel.hasUnreadMutation && (
-                                      <span className="font-medium text-amber-700">
-                                        · Mutatie{" "}
+                                    {parcel.hasUnreadMutation ? (
+                                      <span className="font-medium text-amber-700 tabular-nums">
+                                        · Nieuwe transactie{" "}
                                         {formatDutchDate(
-                                          parcel.actualiteitRechtensituatie
+                                          latestTxDate ??
+                                            parcel.actualiteitRechtensituatie
                                         )}
                                       </span>
-                                    )}
+                                    ) : parcel.unlockedKoopsomCents == null &&
+                                      latestTxDate ? (
+                                      <span className="font-medium text-slate-600 tabular-nums">
+                                        · Transactie{" "}
+                                        {formatDutchDate(latestTxDate)}
+                                      </span>
+                                    ) : null}
                                   </div>
                                 </button>
 

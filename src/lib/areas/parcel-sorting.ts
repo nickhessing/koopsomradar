@@ -1,5 +1,11 @@
 import type { PortfolioParcelItem } from "@/lib/data/types";
 import type { AreaLevel, GeoJsonPolygonGeometry } from "./types";
+import {
+  getEffectiveTransactionDate,
+  isDateInPeriod,
+  isPeriodFilterActive,
+  type PeriodFilterValue,
+} from "@/lib/period-filter";
 
 export interface AreaParcelDiscoveryItem {
   kadastraleAanduiding: string;
@@ -9,6 +15,7 @@ export interface AreaParcelDiscoveryItem {
   adresseerbaarobjectId?: string;
   perceelOppervlakteM2?: number | null;
   woonOppervlakteM2?: number | null;
+  latestTransactiedatum?: string | null;
   centroidLngLat: [number, number];
 }
 
@@ -30,6 +37,7 @@ export interface PrioritizedAreaParcel {
   isFollowed: boolean;
   unlockedKoopsomCents: number | null;
   unlockedTransactiedatum: string | null;
+  latestTransactiedatum: string | null;
   hasUnreadMutation: boolean;
   actualiteitRechtensituatie: string | null;
 }
@@ -167,6 +175,7 @@ export function buildPrioritizedAreaParcels(params: {
     }
   >;
   searchFilter?: string;
+  periodFilter?: PeriodFilterValue;
 }): {
   all: PrioritizedAreaParcel[];
   groups: PrioritizedAreaParcelGroup[];
@@ -178,6 +187,7 @@ export function buildPrioritizedAreaParcels(params: {
     discoveredParcels,
     ephemeralUnlocks = {},
     searchFilter = "",
+    periodFilter,
   } = params;
 
   const portfolioByCode = new Map<string, PortfolioParcelItem>();
@@ -217,6 +227,11 @@ export function buildPrioritizedAreaParcels(params: {
       ephem?.koopsomCents ?? p.unlockedKoopsomCents ?? null;
     const unlockedTransactiedatum =
       ephem?.transactiedatum ?? p.unlockedTransactiedatum ?? null;
+    const latestTransactiedatum =
+      p.latestTransactiedatum ??
+      disc?.latestTransactiedatum ??
+      unlockedTransactiedatum ??
+      null;
     const hasUnreadMutation = ephem ? false : p.hasUnreadMutation;
 
     merged.set(p.kadastraleAanduiding, {
@@ -239,6 +254,7 @@ export function buildPrioritizedAreaParcels(params: {
       isFollowed: p.isFollowed,
       unlockedKoopsomCents,
       unlockedTransactiedatum,
+      latestTransactiedatum,
       hasUnreadMutation,
       actualiteitRechtensituatie: p.actualiteitRechtensituatie,
     });
@@ -255,6 +271,11 @@ export function buildPrioritizedAreaParcels(params: {
     const unlockedTransactiedatum =
       ephem?.transactiedatum ??
       existingPortfolio?.unlockedTransactiedatum ??
+      null;
+    const latestTransactiedatum =
+      existingPortfolio?.latestTransactiedatum ??
+      d.latestTransactiedatum ??
+      unlockedTransactiedatum ??
       null;
     const hasUnreadMutation = ephem
       ? false
@@ -280,6 +301,7 @@ export function buildPrioritizedAreaParcels(params: {
       isFollowed: existingPortfolio?.isFollowed ?? false,
       unlockedKoopsomCents,
       unlockedTransactiedatum,
+      latestTransactiedatum,
       hasUnreadMutation,
       actualiteitRechtensituatie:
         existingPortfolio?.actualiteitRechtensituatie ?? null,
@@ -287,8 +309,13 @@ export function buildPrioritizedAreaParcels(params: {
   }
 
   const q = searchFilter.trim().toLowerCase();
+  const filterByPeriod = Boolean(periodFilter && isPeriodFilterActive(periodFilter));
   const list = Array.from(merged.values())
     .filter((item) => {
+      if (filterByPeriod && periodFilter) {
+        const effDate = getEffectiveTransactionDate(item);
+        if (!isDateInPeriod(effDate, periodFilter)) return false;
+      }
       if (!q) return true;
       return (
         item.bagAdres.toLowerCase().includes(q) ||

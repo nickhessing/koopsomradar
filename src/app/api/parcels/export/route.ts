@@ -46,7 +46,8 @@ export async function GET() {
       "Koopsom (EUR)",
       "Prijs per m² perceel (EUR)",
       "Prijs per m² binnenruimte (EUR)",
-      "Transactiedatum",
+      "Laatste transactiedatum",
+      "Ontgrendelde transactiedatum",
       "Rechtensituatie datum",
       "Nieuwe mutatie",
       "Gevolgd sinds",
@@ -74,9 +75,10 @@ export async function GET() {
         euros != null ? euros.toFixed(2).replace(".", ",") : "",
         euroPerPerceelM2,
         euroPerWoonM2,
+        p.latestTransactiedatum ?? p.unlockedTransactiedatum ?? "",
         p.unlockedTransactiedatum ?? "",
         p.unlockedRechtensituatieDatum ?? "",
-        p.hasUnreadMutation ? "Ja (nieuwe kadastrale mutatie)" : "Nee",
+        p.hasUnreadMutation ? "Ja (nieuwe transactie/mutatie)" : "Nee",
         p.followedAt ? p.followedAt.slice(0, 10) : "",
       ];
     });

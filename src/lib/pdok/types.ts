@@ -61,6 +61,8 @@ export interface SelectedParcel {
   bagAdres?: string;
   postcode?: string;
   huisnummer?: string;
+  /** Laatste geregistreerde transactiedatum (YYYY-MM-DD) via Altum ping */
+  latestTransactiedatum?: string | null;
   centroidLngLat: [number, number];
   centroidMercator: { x: number; y: number };
   selectedAt: number;

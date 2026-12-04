@@ -197,6 +197,11 @@ export function SelectionPanel({
               const portfolioEntry = portfolioByCode[parcel.kadastraleAanduiding];
               const unlockedCents = portfolioEntry?.unlockedKoopsomCents ?? null;
               const unlockedDate = portfolioEntry?.unlockedTransactiedatum ?? null;
+              const latestTxDate =
+                portfolioEntry?.latestTransactiedatum ??
+                parcel.latestTransactiedatum ??
+                unlockedDate ??
+                null;
               const hasMutation = portfolioEntry?.hasUnreadMutation ?? false;
               const bagAddress = parcel.bagAdres ?? portfolioEntry?.bagAdres;
               const perceelM2 =
@@ -245,11 +250,16 @@ export function SelectionPanel({
                           · Binnen {formatAreaM2(woonM2)}
                         </span>
                       ) : null}
-                      {hasMutation && (
+                      {hasMutation ? (
                         <span className="font-medium text-amber-600">
-                          · Nieuwe mutatie
+                          · Nieuwe transactie
+                          {latestTxDate ? ` ${formatDutchDate(latestTxDate)}` : ""}
                         </span>
-                      )}
+                      ) : latestTxDate && unlockedCents == null ? (
+                        <span className="font-medium text-slate-600 tabular-nums">
+                          · Transactie {formatDutchDate(latestTxDate)}
+                        </span>
+                      ) : null}
                     </div>
 
                     {unlockedCents != null && (

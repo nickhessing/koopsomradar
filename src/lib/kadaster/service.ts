@@ -1,4 +1,5 @@
 import { getCachedJson, setCachedJson, withKadasterLock } from "@/lib/redis";
+import { AltumTransactionService } from "@/lib/altum/service";
 
 /**
  * Strikt AVG- & Kadaster-compliant datamodel:
@@ -210,9 +211,16 @@ export const KadasterService = {
   /**
    * Betaald `koopsom` endpoint, strikt beschermd door Redis distributed lock
    * (`lock:kadaster:${kadastraleAanduiding}`) en korte result-cache tegen dubbele calls.
+   * Gebruikt live Kadaster indien `KADASTER_API_MODE=live`, anders live Altum AI
+   * (`POST /v2/transaction`) indien `ALTUM_API_KEY` is ingesteld, en valt anders terug op mock.
    */
   async getKoopsomLocked(
-    kadastraleAanduiding: string
+    kadastraleAanduiding: string,
+    addressHint?: {
+      bagAdres?: string | null;
+      postcode?: string | null;
+      huisnummer?: string | null;
+    }
   ): Promise<KadasterKoopsomResult> {
     const cacheKey = `cache:kadaster:koopsom:${kadastraleAanduiding}`;
 
@@ -229,19 +237,38 @@ export const KadasterService = {
         return { ...afterLockCached, source: "cache" };
       }
 
-      const fresh =
-        getApiMode() === "live"
-          ? await fetchLiveKoopsom(kadastraleAanduiding)
-          : (() => {
-              return new Promise<KadasterKoopsomResult>((resolve) => {
-                // Korte realistische netwerksimulatie (35ms) voor mock-modus
-                setTimeout(() => resolve(generateMockKoopsom(kadastraleAanduiding)), 35);
-              });
-            })();
+      let resolved: KadasterKoopsomResult;
+      if (getApiMode() === "live") {
+        resolved = await fetchLiveKoopsom(kadastraleAanduiding);
+      } else if (AltumTransactionService.isLive() && addressHint) {
+        const altumDetail = await AltumTransactionService.getTransactionDetail({
+          kadastraleAanduiding,
+          bagAdres: addressHint.bagAdres,
+          postcode: addressHint.postcode,
+          huisnummer: addressHint.huisnummer,
+        });
+        if (!altumDetail) {
+          throw new Error(
+            "Geen geregistreerde woningtransactie beschikbaar via Altum AI voor dit adres"
+          );
+        }
+        resolved = {
+          kadastraleAanduiding,
+          koopsomCents: altumDetail.koopsomCents,
+          transactiedatum: altumDetail.transactiedatum,
+          rechtensituatieDatum: altumDetail.transactiedatum,
+          source: "live",
+        };
+      } else {
+        resolved = await new Promise<KadasterKoopsomResult>((resolve) => {
+          // Korte realistische netwerksimulatie (35ms) voor mock-modus
+          setTimeout(() => resolve(generateMockKoopsom(kadastraleAanduiding)), 35);
+        });
+      }
 
-      const resolved = await fresh;
       await setCachedJson(cacheKey, resolved, KOOPSOM_CACHE_TTL_SECONDS);
       return resolved;
     });
   },
 };
+

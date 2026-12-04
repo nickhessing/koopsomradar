@@ -388,6 +388,8 @@ export interface OverviewParcelPoint {
   /** Ontgrendelde koopsom in eurocenten, of null */
   unlockedKoopsomCents?: number | null;
   unlockedTransactiedatum?: string | null;
+  /** Laatste geregistreerde transactiedatum (ISO YYYY-MM-DD) via Altum ping */
+  latestTransactiedatum?: string | null;
   /** Kadastrale perceeloppervlakte in m² (BRK) */
   perceelOppervlakteM2?: number | null;
   /** Binnenruimte / woonoppervlakte in m² (BAG verblijfsobject) */
@@ -976,6 +978,8 @@ export function buildOverviewGeoJson(
           perceelOppervlakteM2: p.perceelOppervlakteM2 ?? 0,
           woonOppervlakteM2: p.woonOppervlakteM2 ?? 0,
           transactiedatum: p.unlockedTransactiedatum ?? "",
+          latestTransactiedatum:
+            p.latestTransactiedatum ?? p.unlockedTransactiedatum ?? "",
         },
       };
     }),

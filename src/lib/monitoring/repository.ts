@@ -22,6 +22,7 @@ export interface MonitoringRepository {
     kadastraleAanduiding: string;
     bagAdres: string | null;
     newActualiteit: string;
+    newLatestTransactiedatum?: string | null;
     mutationDetected: boolean;
   }): Promise<{ notificationsCreated: number }>;
   getUsersWithPendingDigestMutations(): Promise<UserDigestBundle[]>;
@@ -49,6 +50,9 @@ class PrismaMonitoringRepository implements MonitoringRepository {
             parcel_id: string;
             kadastrale_aanduiding: string;
             bag_adres: string | null;
+            postcode: string | null;
+            huisnummer: string | null;
+            latest_transactiedatum: Date | null;
             actualiteit_rechtensituatie: Date | null;
           }[]
         >`
@@ -56,6 +60,9 @@ class PrismaMonitoringRepository implements MonitoringRepository {
             p.id::text AS parcel_id,
             p.kadastrale_aanduiding,
             p.bag_adres,
+            p.postcode,
+            p.huisnummer,
+            p.latest_transactiedatum,
             p.actualiteit_rechtensituatie
           FROM followed_parcels fp
           JOIN parcels p ON p.id = fp.parcel_id
@@ -66,6 +73,9 @@ class PrismaMonitoringRepository implements MonitoringRepository {
             parcel_id: string;
             kadastrale_aanduiding: string;
             bag_adres: string | null;
+            postcode: string | null;
+            huisnummer: string | null;
+            latest_transactiedatum: Date | null;
             actualiteit_rechtensituatie: Date | null;
           }[]
         >`
@@ -73,6 +83,9 @@ class PrismaMonitoringRepository implements MonitoringRepository {
             p.id::text AS parcel_id,
             p.kadastrale_aanduiding,
             p.bag_adres,
+            p.postcode,
+            p.huisnummer,
+            p.latest_transactiedatum,
             p.actualiteit_rechtensituatie
           FROM followed_parcels fp
           JOIN parcels p ON p.id = fp.parcel_id
@@ -85,6 +98,10 @@ class PrismaMonitoringRepository implements MonitoringRepository {
       parcelId: r.parcel_id,
       kadastraleAanduiding: r.kadastrale_aanduiding,
       bagAdres: r.bag_adres,
+      postcode: r.postcode,
+      huisnummer: r.huisnummer,
+      previousLatestTransactiedatum:
+        r.latest_transactiedatum?.toISOString().slice(0, 10) ?? null,
       previousActualiteit: r.actualiteit_rechtensituatie?.toISOString() ?? null,
     }));
   }
@@ -94,6 +111,7 @@ class PrismaMonitoringRepository implements MonitoringRepository {
     kadastraleAanduiding: string;
     bagAdres: string | null;
     newActualiteit: string;
+    newLatestTransactiedatum?: string | null;
     mutationDetected: boolean;
   }): Promise<{ notificationsCreated: number }> {
     return prisma.$transaction(async (tx) => {
@@ -101,6 +119,7 @@ class PrismaMonitoringRepository implements MonitoringRepository {
         UPDATE parcels
         SET
           actualiteit_rechtensituatie = ${params.newActualiteit}::timestamptz,
+          latest_transactiedatum = COALESCE(${params.newLatestTransactiedatum ?? null}::date, latest_transactiedatum),
           last_checked_at = NOW()
         WHERE id = ${params.parcelId}::uuid
       `;
@@ -318,6 +337,9 @@ class InMemoryDemoMonitoringRepository implements MonitoringRepository {
         parcelId: parcel.id,
         kadastraleAanduiding: parcel.kadastraleAanduiding,
         bagAdres: parcel.bagAdres,
+        postcode: parcel.postcode,
+        huisnummer: parcel.huisnummer,
+        previousLatestTransactiedatum: parcel.latestTransactiedatum,
         previousActualiteit: parcel.actualiteitRechtensituatie,
       });
     }
@@ -332,6 +354,7 @@ class InMemoryDemoMonitoringRepository implements MonitoringRepository {
     kadastraleAanduiding: string;
     bagAdres: string | null;
     newActualiteit: string;
+    newLatestTransactiedatum?: string | null;
     mutationDetected: boolean;
   }): Promise<{ notificationsCreated: number }> {
     const store = getDemoStore();
@@ -341,6 +364,9 @@ class InMemoryDemoMonitoringRepository implements MonitoringRepository {
     const parcel = store.parcelsByCode.get(params.kadastraleAanduiding);
     if (parcel) {
       parcel.actualiteitRechtensituatie = params.newActualiteit;
+      if (params.newLatestTransactiedatum) {
+        parcel.latestTransactiedatum = params.newLatestTransactiedatum;
+      }
     }
     mon.lastCheckedAtByCode.set(params.kadastraleAanduiding, nowIso);
 

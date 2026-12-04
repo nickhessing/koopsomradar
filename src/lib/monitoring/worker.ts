@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import pLimit from "p-limit";
-import { KadasterService } from "@/lib/kadaster/service";
+import { AltumTransactionService } from "@/lib/altum/service";
 import { sendMutationDigestEmail } from "@/lib/email/resend";
 import { enqueueDigestDispatch, enqueueMutationBatch } from "./qstash";
 import {
@@ -30,9 +30,10 @@ function chunkArray<T>(items: T[], size: number): T[][] {
 }
 
 /**
- * Strikt rate-limited Worker Pool (max 10 requests/sec richting Kadaster `algemeen` endpoint).
- * Verwerkt één batch van maximaal 100 percelen, detecteert wijzigingen in
- * `actualiteitRechtensituatie`, zet `has_unread_mutation = true` en maakt in-app meldingen aan.
+ * Strikt rate-limited Worker Pool (max 10 requests/sec richting Altum AI `v2/transaction/ping` — 0 credits).
+ * Vergelijkt de nieuwste transactiedatum (`date`) met de eerder bekende `latest_transactiedatum`,
+ * zet `has_unread_mutation = true` zodra er daadwerkelijk een nieuwe verkoop is geregistreerd,
+ * en maakt in-app meldingen aan zonder de koopsom onnodig in te kopen.
  */
 export async function processMutationBatch(params: {
   batchIndex: number;
@@ -63,23 +64,26 @@ export async function processMutationBatch(params: {
       limit(async () => {
         await waitForRateLimitSlot();
 
-        const algemeen = await KadasterService.getAlgemeen(
-          candidate.kadastraleAanduiding
-        );
+        const pingRes = await AltumTransactionService.ping({
+          kadastraleAanduiding: candidate.kadastraleAanduiding,
+          bagAdres: candidate.bagAdres,
+          postcode: candidate.postcode ?? null,
+          huisnummer: candidate.huisnummer ?? null,
+        });
 
-        let newActualiteit = algemeen.actualiteitRechtensituatie;
+        let newTxDate =
+          pingRes.latestTransactiedatum ??
+          candidate.previousLatestTransactiedatum ??
+          null;
+        const prevTxDate =
+          candidate.previousLatestTransactiedatum ??
+          (candidate.previousActualiteit
+            ? candidate.previousActualiteit.slice(0, 10)
+            : null);
+
         let mutationDetected = false;
-
-        if (candidate.previousActualiteit) {
-          const prevMs = Date.parse(candidate.previousActualiteit);
-          const nextMs = Date.parse(newActualiteit);
-          if (
-            !Number.isNaN(prevMs) &&
-            !Number.isNaN(nextMs) &&
-            nextMs > prevMs
-          ) {
-            mutationDetected = true;
-          }
+        if (prevTxDate && newTxDate && newTxDate > prevTxDate) {
+          mutationDetected = true;
         }
 
         // Optionele simulatie-vlag voor het testen van de end-to-end mutatie- & digest-flow in mock-modus
@@ -87,18 +91,23 @@ export async function processMutationBatch(params: {
           params.simulateMutation &&
           !mutationDetected &&
           !simulatedOne &&
-          KadasterService.getMode() === "mock"
+          AltumTransactionService.getMode() === "mock"
         ) {
           simulatedOne = true;
-          newActualiteit = new Date().toISOString();
+          newTxDate = new Date().toISOString().slice(0, 10);
           mutationDetected = true;
         }
+
+        const effectiveActualiteit = newTxDate
+          ? `${newTxDate}T00:00:00.000Z`
+          : (candidate.previousActualiteit ?? new Date().toISOString());
 
         const recorded = await repo.recordParcelCheckResult({
           parcelId: candidate.parcelId,
           kadastraleAanduiding: candidate.kadastraleAanduiding,
           bagAdres: candidate.bagAdres,
-          newActualiteit,
+          newActualiteit: effectiveActualiteit,
+          newLatestTransactiedatum: newTxDate,
           mutationDetected,
         });
 
@@ -107,8 +116,8 @@ export async function processMutationBatch(params: {
           notificationsCreated += recorded.notificationsCreated;
           changedParcels.push({
             kadastraleAanduiding: candidate.kadastraleAanduiding,
-            previousActualiteit: candidate.previousActualiteit,
-            newActualiteit,
+            previousActualiteit: prevTxDate,
+            newActualiteit: newTxDate ?? effectiveActualiteit,
           });
         }
       })

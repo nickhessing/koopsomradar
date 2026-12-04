@@ -4,6 +4,9 @@ export interface UncheckedParcelCandidate {
   parcelId: string;
   kadastraleAanduiding: string;
   bagAdres: string | null;
+  postcode?: string | null;
+  huisnummer?: string | null;
+  previousLatestTransactiedatum?: string | null;
   previousActualiteit: string | null;
 }
 
