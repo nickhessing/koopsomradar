@@ -75,6 +75,10 @@ export interface PortfolioRepository {
     bbox: ViewportBBox3857
   ): Promise<PortfolioParcelItem[]>;
   getAllFollowedParcels(userId: string): Promise<PortfolioParcelItem[]>;
+  getParcelsPendingEnrichment(
+    userId: string,
+    options?: { codes?: string[]; limit?: number }
+  ): Promise<{ items: PortfolioParcelItem[]; totalPendingCount: number }>;
   getUnlockedParcelsByCodes(
     userId: string,
     codes: string[]
@@ -107,6 +111,7 @@ interface RawPortfolioRow {
   omschrijving: string | null;
   woz_waarde_euro: number | null;
   woz_peildatum: Date | string | null;
+  woz_fetched_at: Date | string | null;
   enriched_at: Date | string | null;
   last_checked_at: Date | string | null;
   cx_3857: number;
@@ -196,6 +201,7 @@ function mapRawRowToItem(row: RawPortfolioRow): PortfolioParcelItem {
     wozWaardeEuro:
       row.woz_waarde_euro != null ? Number(row.woz_waarde_euro) : null,
     wozPeildatum: toIsoDate(row.woz_peildatum),
+    wozFetchedAt: toIsoDateTime(row.woz_fetched_at),
     enrichedAt: toIsoDateTime(row.enriched_at),
     centroidMercator: { x, y },
     centroidLngLat: webMercatorToLngLat(x, y),
@@ -355,89 +361,168 @@ class PrismaPostGisRepository implements PortfolioRepository {
       }
     >
   ): Promise<void> {
-    if (items.length === 0) return;
+    const toWrite = items.filter((item) => !item.fromDatabaseCache);
+    if (toWrite.length === 0) return;
     await this.ensureEnrichmentColumns();
     const defaultMercator = lngLatToWebMercator(4.8937, 52.3733);
 
-    await prisma.$transaction(async (tx) => {
-      for (const item of items) {
-        if (item.fromDatabaseCache) continue;
-        const pt = item.centroidMercator ?? defaultMercator;
-        const pingCheckedLive = Boolean(item.pingCheckedLive);
-        await tx.$executeRaw`
-          INSERT INTO parcels (
-            kadastrale_aanduiding,
-            bag_adres,
-            postcode,
-            huisnummer,
-            bag_verblijfsobject_id,
-            perceel_oppervlakte_m2,
-            woon_oppervlakte_m2,
-            bouwjaar,
-            gebruiksdoel,
-            woningtype,
-            energielabel,
-            energielabel_geldig_tot,
-            omschrijving,
-            woz_waarde_euro,
-            woz_peildatum,
-            woz_fetched_at,
-            enriched_at,
-            latest_transactiedatum,
-            last_checked_at,
-            centroid_x,
-            centroid_y
-          )
-          VALUES (
-            ${item.kadastraleAanduiding},
-            ${item.bagAdres},
-            ${item.postcode},
-            ${item.huisnummer},
-            ${item.bagVerblijfsobjectId},
-            ${item.perceelOppervlakteM2},
-            ${item.woonOppervlakteM2},
-            ${item.bouwjaar},
-            ${item.gebruiksdoel},
-            ${item.woningtype},
-            ${item.energielabel},
-            ${item.energielabelGeldigTot}::date,
-            ${item.omschrijving},
-            ${item.wozWaardeEuro},
-            ${item.wozPeildatum}::date,
-            ${item.wozFetchedAt}::timestamptz,
-            ${item.enrichedAt}::timestamptz,
-            ${item.latestTransactiedatum}::date,
-            ${item.lastCheckedAt}::timestamptz,
-            ${pt.x},
-            ${pt.y}
-          )
-          ON CONFLICT (kadastrale_aanduiding) DO UPDATE SET
-            bag_adres = COALESCE(EXCLUDED.bag_adres, parcels.bag_adres),
-            postcode = COALESCE(EXCLUDED.postcode, parcels.postcode),
-            huisnummer = COALESCE(EXCLUDED.huisnummer, parcels.huisnummer),
-            bag_verblijfsobject_id = COALESCE(EXCLUDED.bag_verblijfsobject_id, parcels.bag_verblijfsobject_id),
-            perceel_oppervlakte_m2 = COALESCE(EXCLUDED.perceel_oppervlakte_m2, parcels.perceel_oppervlakte_m2),
-            woon_oppervlakte_m2 = COALESCE(EXCLUDED.woon_oppervlakte_m2, parcels.woon_oppervlakte_m2),
-            bouwjaar = COALESCE(EXCLUDED.bouwjaar, parcels.bouwjaar),
-            gebruiksdoel = COALESCE(EXCLUDED.gebruiksdoel, parcels.gebruiksdoel),
-            woningtype = COALESCE(EXCLUDED.woningtype, parcels.woningtype),
-            energielabel = COALESCE(EXCLUDED.energielabel, parcels.energielabel),
-            energielabel_geldig_tot = COALESCE(EXCLUDED.energielabel_geldig_tot, parcels.energielabel_geldig_tot),
-            omschrijving = COALESCE(EXCLUDED.omschrijving, parcels.omschrijving),
-            woz_waarde_euro = COALESCE(EXCLUDED.woz_waarde_euro, parcels.woz_waarde_euro),
-            woz_peildatum = COALESCE(EXCLUDED.woz_peildatum, parcels.woz_peildatum),
-            woz_fetched_at = COALESCE(EXCLUDED.woz_fetched_at, parcels.woz_fetched_at),
-            enriched_at = COALESCE(EXCLUDED.enriched_at, parcels.enriched_at),
-            latest_transactiedatum = CASE
-              WHEN ${pingCheckedLive} AND NOT EXISTS (
-                SELECT 1 FROM parcel_price_history h WHERE h.parcel_id = parcels.id
-              ) THEN EXCLUDED.latest_transactiedatum
-              ELSE COALESCE(EXCLUDED.latest_transactiedatum, parcels.latest_transactiedatum)
-            END,
-            last_checked_at = COALESCE(EXCLUDED.last_checked_at, parcels.last_checked_at)
-        `;
-      }
-    });
+    const runBulkUpsert = async (
+      batch: typeof toWrite,
+      pingCheckedLive: boolean
+    ) => {
+      if (batch.length === 0) return;
+      const codes = batch.map((i) => i.kadastraleAanduiding);
+      const bagAdressen = batch.map((i) => i.bagAdres);
+      const postcodes = batch.map((i) => i.postcode);
+      const huisnummers = batch.map((i) => i.huisnummer);
+      const vboIds = batch.map((i) => i.bagVerblijfsobjectId);
+      const perceelM2s = batch.map((i) =>
+        i.perceelOppervlakteM2 != null ? Math.round(i.perceelOppervlakteM2) : null
+      );
+      const woonM2s = batch.map((i) =>
+        i.woonOppervlakteM2 != null ? Math.round(i.woonOppervlakteM2) : null
+      );
+      const bouwjaren = batch.map((i) => i.bouwjaar);
+      const gebruiksdoelen = batch.map((i) => i.gebruiksdoel);
+      const woningtypes = batch.map((i) => i.woningtype);
+      const energielabels = batch.map((i) => i.energielabel);
+      const labelGeldigTots = batch.map((i) => i.energielabelGeldigTot);
+      const omschrijvingen = batch.map((i) => i.omschrijving);
+      const wozWaardes = batch.map((i) => i.wozWaardeEuro);
+      const wozPeildatums = batch.map((i) => i.wozPeildatum);
+      const wozFetchedAts = batch.map((i) => i.wozFetchedAt);
+      const enrichedAts = batch.map((i) => i.enrichedAt);
+      const latestTxDates = batch.map((i) => i.latestTransactiedatum);
+      const lastCheckedAts = batch.map((i) => i.lastCheckedAt);
+      const centroidXs = batch.map(
+        (i) => (i.centroidMercator ?? defaultMercator).x
+      );
+      const centroidYs = batch.map(
+        (i) => (i.centroidMercator ?? defaultMercator).y
+      );
+
+      await prisma.$executeRaw`
+        INSERT INTO parcels (
+          kadastrale_aanduiding,
+          bag_adres,
+          postcode,
+          huisnummer,
+          bag_verblijfsobject_id,
+          perceel_oppervlakte_m2,
+          woon_oppervlakte_m2,
+          bouwjaar,
+          gebruiksdoel,
+          woningtype,
+          energielabel,
+          energielabel_geldig_tot,
+          omschrijving,
+          woz_waarde_euro,
+          woz_peildatum,
+          woz_fetched_at,
+          enriched_at,
+          latest_transactiedatum,
+          last_checked_at,
+          centroid_x,
+          centroid_y
+        )
+        SELECT
+          u.kadastrale_aanduiding,
+          u.bag_adres,
+          u.postcode,
+          u.huisnummer,
+          u.bag_verblijfsobject_id,
+          u.perceel_oppervlakte_m2,
+          u.woon_oppervlakte_m2,
+          u.bouwjaar,
+          u.gebruiksdoel,
+          u.woningtype,
+          u.energielabel,
+          u.energielabel_geldig_tot::date,
+          u.omschrijving,
+          u.woz_waarde_euro,
+          u.woz_peildatum::date,
+          u.woz_fetched_at::timestamptz,
+          u.enriched_at::timestamptz,
+          u.latest_transactiedatum::date,
+          u.last_checked_at::timestamptz,
+          u.centroid_x,
+          u.centroid_y
+        FROM UNNEST(
+          ${codes}::text[],
+          ${bagAdressen}::text[],
+          ${postcodes}::text[],
+          ${huisnummers}::text[],
+          ${vboIds}::text[],
+          ${perceelM2s}::int[],
+          ${woonM2s}::int[],
+          ${bouwjaren}::int[],
+          ${gebruiksdoelen}::text[],
+          ${woningtypes}::text[],
+          ${energielabels}::text[],
+          ${labelGeldigTots}::text[],
+          ${omschrijvingen}::text[],
+          ${wozWaardes}::int[],
+          ${wozPeildatums}::text[],
+          ${wozFetchedAts}::text[],
+          ${enrichedAts}::text[],
+          ${latestTxDates}::text[],
+          ${lastCheckedAts}::text[],
+          ${centroidXs}::double precision[],
+          ${centroidYs}::double precision[]
+        ) AS u(
+          kadastrale_aanduiding,
+          bag_adres,
+          postcode,
+          huisnummer,
+          bag_verblijfsobject_id,
+          perceel_oppervlakte_m2,
+          woon_oppervlakte_m2,
+          bouwjaar,
+          gebruiksdoel,
+          woningtype,
+          energielabel,
+          energielabel_geldig_tot,
+          omschrijving,
+          woz_waarde_euro,
+          woz_peildatum,
+          woz_fetched_at,
+          enriched_at,
+          latest_transactiedatum,
+          last_checked_at,
+          centroid_x,
+          centroid_y
+        )
+        ON CONFLICT (kadastrale_aanduiding) DO UPDATE SET
+          bag_adres = COALESCE(EXCLUDED.bag_adres, parcels.bag_adres),
+          postcode = COALESCE(EXCLUDED.postcode, parcels.postcode),
+          huisnummer = COALESCE(EXCLUDED.huisnummer, parcels.huisnummer),
+          bag_verblijfsobject_id = COALESCE(EXCLUDED.bag_verblijfsobject_id, parcels.bag_verblijfsobject_id),
+          perceel_oppervlakte_m2 = COALESCE(EXCLUDED.perceel_oppervlakte_m2, parcels.perceel_oppervlakte_m2),
+          woon_oppervlakte_m2 = COALESCE(EXCLUDED.woon_oppervlakte_m2, parcels.woon_oppervlakte_m2),
+          bouwjaar = COALESCE(EXCLUDED.bouwjaar, parcels.bouwjaar),
+          gebruiksdoel = COALESCE(EXCLUDED.gebruiksdoel, parcels.gebruiksdoel),
+          woningtype = COALESCE(EXCLUDED.woningtype, parcels.woningtype),
+          energielabel = COALESCE(EXCLUDED.energielabel, parcels.energielabel),
+          energielabel_geldig_tot = COALESCE(EXCLUDED.energielabel_geldig_tot, parcels.energielabel_geldig_tot),
+          omschrijving = COALESCE(EXCLUDED.omschrijving, parcels.omschrijving),
+          woz_waarde_euro = COALESCE(EXCLUDED.woz_waarde_euro, parcels.woz_waarde_euro),
+          woz_peildatum = COALESCE(EXCLUDED.woz_peildatum, parcels.woz_peildatum),
+          woz_fetched_at = COALESCE(EXCLUDED.woz_fetched_at, parcels.woz_fetched_at),
+          enriched_at = COALESCE(EXCLUDED.enriched_at, parcels.enriched_at),
+          latest_transactiedatum = CASE
+            WHEN ${pingCheckedLive} AND NOT EXISTS (
+              SELECT 1 FROM parcel_price_history h WHERE h.parcel_id = parcels.id
+            ) THEN EXCLUDED.latest_transactiedatum
+            ELSE COALESCE(EXCLUDED.latest_transactiedatum, parcels.latest_transactiedatum)
+          END,
+          last_checked_at = COALESCE(EXCLUDED.last_checked_at, parcels.last_checked_at)
+      `;
+    };
+
+    const livePingItems = toWrite.filter((i) => Boolean(i.pingCheckedLive));
+    const standardItems = toWrite.filter((i) => !i.pingCheckedLive);
+    await runBulkUpsert(livePingItems, true);
+    await runBulkUpsert(standardItems, false);
   }
 
   async followParcels(
@@ -489,46 +574,79 @@ class PrismaPostGisRepository implements PortfolioRepository {
       );
     }
 
-    // Sla direct op (~15ms) met reeds bekende DB- of client-verrijking;
-    // ontbrekende externe verrijking (PDOK/EP-Online/Altum/WOZ) loopt asynchroon via `after()`.
+    // Bulk UNNEST-upsert: 2 SQL-statements voor 1 tot 500 percelen (~30ms, nooit P2028 timeout).
+    // Ontbrekende externe verrijking (PDOK/EP-Online/Altum/WOZ) loopt daarna rustig in batches.
     const nowIso = new Date().toISOString();
-    await prisma.$transaction(async (tx) => {
-      for (const item of deduped) {
-        const { x, y } = item.centroidMercator;
-        const cached = existingSharedMap.get(item.kadastraleAanduiding);
-        const hasClientEnrichment = Boolean(
-          item.energielabel || item.omschrijving || item.bouwjaar != null
-        );
-        const wozWaardeEuro =
-          item.wozWaardeEuro ?? cached?.wozWaardeEuro ?? null;
-        const wozPeildatum = item.wozPeildatum ?? cached?.wozPeildatum ?? null;
-        const summary =
-          item.omschrijving ??
-          cached?.omschrijving ??
-          buildParcelSummaryText({
-            kadastraleAanduiding: item.kadastraleAanduiding,
-            bagAdres: item.bagAdres ?? cached?.bagAdres ?? null,
-            woningtype: item.woningtype ?? cached?.woningtype ?? null,
-            gebruiksdoel: item.gebruiksdoel ?? cached?.gebruiksdoel ?? null,
-            bouwjaar: item.bouwjaar ?? cached?.bouwjaar ?? null,
-            woonOppervlakteM2:
-              item.woonOppervlakteM2 ?? cached?.woonOppervlakteM2 ?? null,
-            perceelOppervlakteM2:
-              item.perceelOppervlakteM2 ?? cached?.perceelOppervlakteM2 ?? null,
-            energielabel: item.energielabel ?? cached?.energielabel ?? null,
-            energielabelGeldigTot:
-              item.energielabelGeldigTot ?? cached?.energielabelGeldigTot ?? null,
-            wozWaardeEuro,
-            wozPeildatum,
-            latestTransactiedatum:
-              item.latestTransactiedatum ?? cached?.latestTransactiedatum ?? null,
-          });
-        const enrichedAt =
-          cached?.enrichedAt ?? (hasClientEnrichment ? nowIso : null);
-        const lastCheckedAt =
-          cached?.lastCheckedAt ?? (item.latestTransactiedatum ? nowIso : null);
+    const prepared = deduped.map((item) => {
+      const { x, y } = item.centroidMercator;
+      const cached = existingSharedMap.get(item.kadastraleAanduiding);
+      const hasClientEnrichment = Boolean(
+        item.energielabel || item.omschrijving || item.bouwjaar != null
+      );
+      const wozWaardeEuro =
+        item.wozWaardeEuro ?? cached?.wozWaardeEuro ?? null;
+      const wozPeildatum = item.wozPeildatum ?? cached?.wozPeildatum ?? null;
+      const summary =
+        item.omschrijving ??
+        cached?.omschrijving ??
+        buildParcelSummaryText({
+          kadastraleAanduiding: item.kadastraleAanduiding,
+          bagAdres: item.bagAdres ?? cached?.bagAdres ?? null,
+          woningtype: item.woningtype ?? cached?.woningtype ?? null,
+          gebruiksdoel: item.gebruiksdoel ?? cached?.gebruiksdoel ?? null,
+          bouwjaar: item.bouwjaar ?? cached?.bouwjaar ?? null,
+          woonOppervlakteM2:
+            item.woonOppervlakteM2 ?? cached?.woonOppervlakteM2 ?? null,
+          perceelOppervlakteM2:
+            item.perceelOppervlakteM2 ?? cached?.perceelOppervlakteM2 ?? null,
+          energielabel: item.energielabel ?? cached?.energielabel ?? null,
+          energielabelGeldigTot:
+            item.energielabelGeldigTot ?? cached?.energielabelGeldigTot ?? null,
+          wozWaardeEuro,
+          wozPeildatum,
+          latestTransactiedatum:
+            item.latestTransactiedatum ?? cached?.latestTransactiedatum ?? null,
+        });
+      const enrichedAt =
+        cached?.enrichedAt ?? (hasClientEnrichment ? nowIso : null);
+      const lastCheckedAt =
+        cached?.lastCheckedAt ?? (item.latestTransactiedatum ? nowIso : null);
+      const perceelM2Raw =
+        item.perceelOppervlakteM2 ?? cached?.perceelOppervlakteM2 ?? null;
+      const woonM2Raw =
+        item.woonOppervlakteM2 ?? cached?.woonOppervlakteM2 ?? null;
 
-        const parcelRows = await tx.$queryRaw<{ id: string }[]>`
+      return {
+        code: item.kadastraleAanduiding,
+        bagAdres: item.bagAdres ?? cached?.bagAdres ?? null,
+        postcode: item.postcode ?? cached?.postcode ?? null,
+        huisnummer: item.huisnummer ?? cached?.huisnummer ?? null,
+        bagVerblijfsobjectId:
+          item.bagVerblijfsobjectId ?? cached?.bagVerblijfsobjectId ?? null,
+        perceelOppervlakteM2:
+          perceelM2Raw != null ? Math.round(perceelM2Raw) : null,
+        woonOppervlakteM2: woonM2Raw != null ? Math.round(woonM2Raw) : null,
+        bouwjaar: item.bouwjaar ?? cached?.bouwjaar ?? null,
+        gebruiksdoel: item.gebruiksdoel ?? cached?.gebruiksdoel ?? null,
+        woningtype: item.woningtype ?? cached?.woningtype ?? null,
+        energielabel: item.energielabel ?? cached?.energielabel ?? null,
+        energielabelGeldigTot:
+          item.energielabelGeldigTot ?? cached?.energielabelGeldigTot ?? null,
+        omschrijving: summary ?? null,
+        wozWaardeEuro,
+        wozPeildatum,
+        enrichedAt,
+        latestTransactiedatum:
+          item.latestTransactiedatum ?? cached?.latestTransactiedatum ?? null,
+        lastCheckedAt,
+        x,
+        y,
+      };
+    });
+
+    await prisma.$transaction(
+      async (tx) => {
+        const upsertedRows = await tx.$queryRaw<{ id: string }[]>`
           INSERT INTO parcels (
             kadastrale_aanduiding,
             bag_adres,
@@ -551,27 +669,69 @@ class PrismaPostGisRepository implements PortfolioRepository {
             centroid_x,
             centroid_y
           )
-          VALUES (
-            ${item.kadastraleAanduiding},
-            ${item.bagAdres ?? cached?.bagAdres ?? null},
-            ${item.postcode ?? cached?.postcode ?? null},
-            ${item.huisnummer ?? cached?.huisnummer ?? null},
-            ${item.bagVerblijfsobjectId ?? cached?.bagVerblijfsobjectId ?? null},
-            ${item.perceelOppervlakteM2 ?? cached?.perceelOppervlakteM2 ?? null},
-            ${item.woonOppervlakteM2 ?? cached?.woonOppervlakteM2 ?? null},
-            ${item.bouwjaar ?? cached?.bouwjaar ?? null},
-            ${item.gebruiksdoel ?? cached?.gebruiksdoel ?? null},
-            ${item.woningtype ?? cached?.woningtype ?? null},
-            ${item.energielabel ?? cached?.energielabel ?? null},
-            ${item.energielabelGeldigTot ?? cached?.energielabelGeldigTot ?? null}::date,
-            ${summary ?? null},
-            ${wozWaardeEuro},
-            ${wozPeildatum}::date,
-            ${enrichedAt}::timestamptz,
-            ${item.latestTransactiedatum ?? cached?.latestTransactiedatum ?? null}::date,
-            ${lastCheckedAt}::timestamptz,
-            ${x},
-            ${y}
+          SELECT
+            u.kadastrale_aanduiding,
+            u.bag_adres,
+            u.postcode,
+            u.huisnummer,
+            u.bag_verblijfsobject_id,
+            u.perceel_oppervlakte_m2,
+            u.woon_oppervlakte_m2,
+            u.bouwjaar,
+            u.gebruiksdoel,
+            u.woningtype,
+            u.energielabel,
+            u.energielabel_geldig_tot::date,
+            u.omschrijving,
+            u.woz_waarde_euro,
+            u.woz_peildatum::date,
+            u.enriched_at::timestamptz,
+            u.latest_transactiedatum::date,
+            u.last_checked_at::timestamptz,
+            u.centroid_x,
+            u.centroid_y
+          FROM UNNEST(
+            ${prepared.map((r) => r.code)}::text[],
+            ${prepared.map((r) => r.bagAdres)}::text[],
+            ${prepared.map((r) => r.postcode)}::text[],
+            ${prepared.map((r) => r.huisnummer)}::text[],
+            ${prepared.map((r) => r.bagVerblijfsobjectId)}::text[],
+            ${prepared.map((r) => r.perceelOppervlakteM2)}::int[],
+            ${prepared.map((r) => r.woonOppervlakteM2)}::int[],
+            ${prepared.map((r) => r.bouwjaar)}::int[],
+            ${prepared.map((r) => r.gebruiksdoel)}::text[],
+            ${prepared.map((r) => r.woningtype)}::text[],
+            ${prepared.map((r) => r.energielabel)}::text[],
+            ${prepared.map((r) => r.energielabelGeldigTot)}::text[],
+            ${prepared.map((r) => r.omschrijving)}::text[],
+            ${prepared.map((r) => r.wozWaardeEuro)}::int[],
+            ${prepared.map((r) => r.wozPeildatum)}::text[],
+            ${prepared.map((r) => r.enrichedAt)}::text[],
+            ${prepared.map((r) => r.latestTransactiedatum)}::text[],
+            ${prepared.map((r) => r.lastCheckedAt)}::text[],
+            ${prepared.map((r) => r.x)}::double precision[],
+            ${prepared.map((r) => r.y)}::double precision[]
+          ) AS u(
+            kadastrale_aanduiding,
+            bag_adres,
+            postcode,
+            huisnummer,
+            bag_verblijfsobject_id,
+            perceel_oppervlakte_m2,
+            woon_oppervlakte_m2,
+            bouwjaar,
+            gebruiksdoel,
+            woningtype,
+            energielabel,
+            energielabel_geldig_tot,
+            omschrijving,
+            woz_waarde_euro,
+            woz_peildatum,
+            enriched_at,
+            latest_transactiedatum,
+            last_checked_at,
+            centroid_x,
+            centroid_y
           )
           ON CONFLICT (kadastrale_aanduiding) DO UPDATE SET
             bag_adres = COALESCE(EXCLUDED.bag_adres, parcels.bag_adres),
@@ -593,15 +753,19 @@ class PrismaPostGisRepository implements PortfolioRepository {
             last_checked_at = COALESCE(EXCLUDED.last_checked_at, parcels.last_checked_at)
           RETURNING id::text AS id
         `;
-        const parcelId = parcelRows[0].id;
 
-        await tx.$executeRaw`
-          INSERT INTO followed_parcels (user_id, parcel_id)
-          VALUES (${userId}::uuid, ${parcelId}::uuid)
-          ON CONFLICT (user_id, parcel_id) DO NOTHING
-        `;
-      }
-    });
+        const parcelIds = upsertedRows.map((r) => r.id);
+        if (parcelIds.length > 0) {
+          await tx.$executeRaw`
+            INSERT INTO followed_parcels (user_id, parcel_id)
+            SELECT ${userId}::uuid, pid
+            FROM UNNEST(${parcelIds}::uuid[]) AS pid
+            ON CONFLICT (user_id, parcel_id) DO NOTHING
+          `;
+        }
+      },
+      { timeout: 15_000 }
+    );
 
     const [followed, account] = await Promise.all([
       this.getUnlockedParcelsByCodes(userId, codes),
@@ -661,6 +825,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.omschrijving,
         p.woz_waarde_euro,
         p.woz_peildatum,
+        p.woz_fetched_at,
         p.enriched_at,
         p.last_checked_at,
         p.centroid_x AS cx_3857,
@@ -713,6 +878,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.omschrijving,
         p.woz_waarde_euro,
         p.woz_peildatum,
+        p.woz_fetched_at,
         p.enriched_at,
         p.last_checked_at,
         p.centroid_x AS cx_3857,
@@ -744,6 +910,154 @@ class PrismaPostGisRepository implements PortfolioRepository {
     return rows.map(mapRawRowToItem);
   }
 
+  async getParcelsPendingEnrichment(
+    userId: string,
+    options?: { codes?: string[]; limit?: number }
+  ): Promise<{ items: PortfolioParcelItem[]; totalPendingCount: number }> {
+    await this.ensureUserExists(userId);
+    const take = Math.max(1, Math.min(25, options?.limit ?? 12));
+    const filterCodes = (options?.codes ?? [])
+      .map((c) => c.trim().toUpperCase())
+      .filter(Boolean);
+    const hasFilter = filterCodes.length > 0;
+
+    const [countRows, rows] = await Promise.all([
+      hasFilter
+        ? prisma.$queryRaw<{ cnt: bigint }[]>`
+            SELECT COUNT(*)::bigint AS cnt
+            FROM parcels p
+            LEFT JOIN followed_parcels fp
+              ON fp.parcel_id = p.id AND fp.user_id = ${userId}::uuid
+            WHERE (
+                fp.id IS NOT NULL
+                OR EXISTS (
+                  SELECT 1 FROM user_parcel_unlocks upu
+                  WHERE upu.user_id = ${userId}::uuid AND upu.parcel_id = p.id
+                )
+              )
+              AND UPPER(p.kadastrale_aanduiding) = ANY(${filterCodes}::text[])
+              AND (p.woz_fetched_at IS NULL OR p.enriched_at IS NULL OR p.omschrijving IS NULL)
+          `
+        : prisma.$queryRaw<{ cnt: bigint }[]>`
+            SELECT COUNT(*)::bigint AS cnt
+            FROM parcels p
+            LEFT JOIN followed_parcels fp
+              ON fp.parcel_id = p.id AND fp.user_id = ${userId}::uuid
+            WHERE (
+                fp.id IS NOT NULL
+                OR EXISTS (
+                  SELECT 1 FROM user_parcel_unlocks upu
+                  WHERE upu.user_id = ${userId}::uuid AND upu.parcel_id = p.id
+                )
+              )
+              AND (p.woz_fetched_at IS NULL OR p.enriched_at IS NULL OR p.omschrijving IS NULL)
+          `,
+      hasFilter
+        ? prisma.$queryRaw<RawPortfolioRow[]>`
+            SELECT
+              p.id::text AS parcel_id,
+              p.kadastrale_aanduiding,
+              p.bag_adres,
+              p.postcode,
+              p.huisnummer,
+              p.bag_verblijfsobject_id,
+              p.perceel_oppervlakte_m2,
+              p.woon_oppervlakte_m2,
+              p.bouwjaar,
+              p.gebruiksdoel,
+              p.woningtype,
+              p.energielabel,
+              p.energielabel_geldig_tot,
+              p.omschrijving,
+              p.woz_waarde_euro,
+              p.woz_peildatum,
+              p.woz_fetched_at,
+              p.enriched_at,
+              p.last_checked_at,
+              p.centroid_x AS cx_3857,
+              p.centroid_y AS cy_3857,
+              unlocked.koopsom AS unlocked_koopsom,
+              unlocked.transactiedatum AS unlocked_transactiedatum,
+              unlocked.rechtensituatie_datum AS unlocked_rechtensituatie_datum,
+              p.latest_transactiedatum,
+              p.actualiteit_rechtensituatie,
+              (fp.id IS NOT NULL) AS is_followed,
+              COALESCE(fp.has_unread_mutation, false) AS has_unread_mutation,
+              COALESCE(fp.created_at, unlocked.unlocked_at) AS followed_at
+            FROM parcels p
+            LEFT JOIN followed_parcels fp
+              ON fp.parcel_id = p.id AND fp.user_id = ${userId}::uuid
+            LEFT JOIN LATERAL (
+              SELECT pph.koopsom, pph.transactiedatum, pph.rechtensituatie_datum, upu.unlocked_at
+              FROM user_parcel_unlocks upu
+              JOIN parcel_price_history pph ON pph.id = upu.price_history_id
+              WHERE upu.user_id = ${userId}::uuid
+                AND upu.parcel_id = p.id
+              ORDER BY pph.rechtensituatie_datum DESC
+              LIMIT 1
+            ) unlocked ON true
+            WHERE (fp.id IS NOT NULL OR unlocked.koopsom IS NOT NULL)
+              AND UPPER(p.kadastrale_aanduiding) = ANY(${filterCodes}::text[])
+              AND (p.woz_fetched_at IS NULL OR p.enriched_at IS NULL OR p.omschrijving IS NULL)
+            ORDER BY COALESCE(fp.created_at, unlocked.unlocked_at) DESC
+            LIMIT ${take}
+          `
+        : prisma.$queryRaw<RawPortfolioRow[]>`
+            SELECT
+              p.id::text AS parcel_id,
+              p.kadastrale_aanduiding,
+              p.bag_adres,
+              p.postcode,
+              p.huisnummer,
+              p.bag_verblijfsobject_id,
+              p.perceel_oppervlakte_m2,
+              p.woon_oppervlakte_m2,
+              p.bouwjaar,
+              p.gebruiksdoel,
+              p.woningtype,
+              p.energielabel,
+              p.energielabel_geldig_tot,
+              p.omschrijving,
+              p.woz_waarde_euro,
+              p.woz_peildatum,
+              p.woz_fetched_at,
+              p.enriched_at,
+              p.last_checked_at,
+              p.centroid_x AS cx_3857,
+              p.centroid_y AS cy_3857,
+              unlocked.koopsom AS unlocked_koopsom,
+              unlocked.transactiedatum AS unlocked_transactiedatum,
+              unlocked.rechtensituatie_datum AS unlocked_rechtensituatie_datum,
+              p.latest_transactiedatum,
+              p.actualiteit_rechtensituatie,
+              (fp.id IS NOT NULL) AS is_followed,
+              COALESCE(fp.has_unread_mutation, false) AS has_unread_mutation,
+              COALESCE(fp.created_at, unlocked.unlocked_at) AS followed_at
+            FROM parcels p
+            LEFT JOIN followed_parcels fp
+              ON fp.parcel_id = p.id AND fp.user_id = ${userId}::uuid
+            LEFT JOIN LATERAL (
+              SELECT pph.koopsom, pph.transactiedatum, pph.rechtensituatie_datum, upu.unlocked_at
+              FROM user_parcel_unlocks upu
+              JOIN parcel_price_history pph ON pph.id = upu.price_history_id
+              WHERE upu.user_id = ${userId}::uuid
+                AND upu.parcel_id = p.id
+              ORDER BY pph.rechtensituatie_datum DESC
+              LIMIT 1
+            ) unlocked ON true
+            WHERE (fp.id IS NOT NULL OR unlocked.koopsom IS NOT NULL)
+              AND (p.woz_fetched_at IS NULL OR p.enriched_at IS NULL OR p.omschrijving IS NULL)
+            ORDER BY COALESCE(fp.created_at, unlocked.unlocked_at) DESC
+            LIMIT ${take}
+          `,
+    ]);
+
+    return {
+      items: rows.map(mapRawRowToItem),
+      totalPendingCount: Number(countRows[0]?.cnt ?? 0),
+    };
+  }
+
   async getUnlockedParcelsByCodes(
     userId: string,
     codes: string[]
@@ -768,6 +1082,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.omschrijving,
         p.woz_waarde_euro,
         p.woz_peildatum,
+        p.woz_fetched_at,
         p.enriched_at,
         p.last_checked_at,
         p.centroid_x AS cx_3857,
@@ -1646,6 +1961,7 @@ class InMemoryDemoRepository implements PortfolioRepository {
       omschrijving: parcel.omschrijving,
       wozWaardeEuro: parcel.wozWaardeEuro,
       wozPeildatum: parcel.wozPeildatum,
+      wozFetchedAt: parcel.wozFetchedAt,
       enrichedAt: parcel.enrichedAt,
       centroidMercator: parcel.centroidMercator,
       centroidLngLat: webMercatorToLngLat(
@@ -1962,6 +2278,34 @@ class InMemoryDemoRepository implements PortfolioRepository {
       }
       return (b.followedAt ?? "").localeCompare(a.followedAt ?? "");
     });
+  }
+
+  async getParcelsPendingEnrichment(
+    userId: string,
+    options?: { codes?: string[]; limit?: number }
+  ): Promise<{ items: PortfolioParcelItem[]; totalPendingCount: number }> {
+    const all = await this.getAllFollowedParcels(userId);
+    const take = Math.max(1, Math.min(25, options?.limit ?? 12));
+    const filterSet =
+      options?.codes && options.codes.length > 0
+        ? new Set(options.codes.map((c) => c.trim().toUpperCase()).filter(Boolean))
+        : null;
+
+    const pending = all.filter((item) => {
+      if (filterSet && !filterSet.has(item.kadastraleAanduiding.toUpperCase())) {
+        return false;
+      }
+      return (
+        item.wozFetchedAt == null ||
+        item.enrichedAt == null ||
+        item.omschrijving == null
+      );
+    });
+
+    return {
+      items: pending.slice(0, take),
+      totalPendingCount: pending.length,
+    };
   }
 
   async getUnlockedParcelsByCodes(
@@ -2416,4 +2760,115 @@ export async function enrichFollowedParcelsInBackground(
   } catch {
     // Achtergrondverrijking mag nooit de hoofdactie blokkeren of laten falen
   }
+}
+
+export interface EnrichPendingBatchResult {
+  processedCount: number;
+  wozFoundCount: number;
+  remainingCount: number;
+  rateLimited: boolean;
+  retryAfterMs: number;
+  updatedParcels: PortfolioParcelItem[];
+}
+
+/**
+ * Verrijkt één rustige, API-vriendelijke batch (standaard 12 percelen) uit de portefeuille
+ * van een gebruiker (PDOK BRK/BAG + EP-Online + Altum ping + WOZ-waarde) met database-first
+ * deduplicatie, bulk UNNEST opslag en automatische rate-limit rapportage (HTTP 429).
+ */
+export async function enrichPendingPortfolioBatch(
+  userId: string,
+  options?: { codes?: string[]; limit?: number; signal?: AbortSignal }
+): Promise<EnrichPendingBatchResult> {
+  const repo = await getPortfolioRepository();
+  const batchLimit = Math.max(1, Math.min(20, options?.limit ?? 12));
+  const { items, totalPendingCount } = await repo.getParcelsPendingEnrichment(
+    userId,
+    { codes: options?.codes, limit: batchLimit }
+  );
+
+  if (items.length === 0) {
+    return {
+      processedCount: 0,
+      wozFoundCount: 0,
+      remainingCount: 0,
+      rateLimited: false,
+      retryAfterMs: 0,
+      updatedParcels: [],
+    };
+  }
+
+  const codes = items.map((i) => i.kadastraleAanduiding.trim().toUpperCase());
+  const existingSharedMap = await repo.getSharedParcelsByCodes(codes);
+
+  const enrichedMap = await enrichParcelsDatabaseFirst(
+    items.map((item) => ({
+      kadastraleAanduiding: item.kadastraleAanduiding,
+      bagAdres: item.bagAdres,
+      postcode: item.postcode,
+      huisnummer: item.huisnummer,
+      bagVerblijfsobjectId: item.bagVerblijfsobjectId,
+      centroidLngLat: item.centroidLngLat,
+      perceelOppervlakteM2: item.perceelOppervlakteM2,
+      woonOppervlakteM2: item.woonOppervlakteM2,
+    })),
+    existingSharedMap,
+    {
+      includeTransactionPing: true,
+      includeWoz: true,
+      signal: options?.signal,
+    }
+  );
+
+  const mercatorByCode = new Map(
+    items.map((i) => [
+      i.kadastraleAanduiding.trim().toUpperCase(),
+      i.centroidMercator,
+    ])
+  );
+
+  const allEnriched = Array.from(enrichedMap.values());
+  const toPersist = allEnriched
+    .filter((r) => !r.fromDatabaseCache)
+    .map((r) => ({
+      ...r,
+      centroidMercator: mercatorByCode.get(r.kadastraleAanduiding) ?? null,
+    }));
+
+  if (toPersist.length > 0) {
+    await repo.upsertSharedParcelEnrichment(toPersist);
+  }
+
+  let rateLimited = false;
+  let retryAfterMs = 0;
+  let wozFoundCount = 0;
+  let completedWozCount = 0;
+  for (const r of allEnriched) {
+    if (r.wozWaardeEuro != null && r.wozWaardeEuro > 0) wozFoundCount++;
+    if (r.wozFetchedAt != null) completedWozCount++;
+    if (r.wozRateLimited) {
+      rateLimited = true;
+      retryAfterMs = Math.max(retryAfterMs, r.wozRetryAfterMs ?? 3000);
+    }
+  }
+
+  const [updatedParcels, remainingCheck] = await Promise.all([
+    repo.getUnlockedParcelsByCodes(userId, codes),
+    repo.getParcelsPendingEnrichment(userId, {
+      codes: options?.codes,
+      limit: 1,
+    }),
+  ]);
+
+  return {
+    processedCount: completedWozCount > 0 ? completedWozCount : items.length,
+    wozFoundCount,
+    remainingCount: Math.max(
+      0,
+      Math.min(remainingCheck.totalPendingCount, totalPendingCount)
+    ),
+    rateLimited,
+    retryAfterMs,
+    updatedParcels,
+  };
 }

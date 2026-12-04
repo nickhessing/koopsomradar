@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { BoxSelect, Satellite } from "lucide-react";
+import { BoxSelect, Landmark, Loader2, Satellite } from "lucide-react";
 import { AddressSearch } from "./address-search";
 import { AreaPanel } from "./area-panel";
 import { CadastralMap, type CadastralMapHandle } from "./cadastral-map";
@@ -33,6 +33,7 @@ import {
   useAccountQuery,
   useBulkUnlockMutation,
   useFollowParcelsMutation,
+  usePortfolioEnrichmentQueue,
   usePortfolioQuery,
   useUnfollowParcelsMutation,
 } from "@/hooks/use-portfolio";
@@ -158,6 +159,7 @@ export function KaartExplorer() {
   const bulkUnlockMutation = useBulkUnlockMutation();
   const followAreaMutation = useFollowAreaMutation();
   const unfollowAreaMutation = useUnfollowAreaMutation();
+  const enrichmentProgress = usePortfolioEnrichmentQueue(portfolioData?.parcels);
 
   // Lokale aanvulling voor direct op de kaart ontgrendelde (niet-gevolgde) percelen
   const [ephemeralUnlocks, setEphemeralUnlocks] = React.useState<
@@ -180,9 +182,26 @@ export function KaartExplorer() {
     >
   >({});
 
-  // Verrijk geselecteerde percelen automatisch database-first (perceel-m², binnenruimte-m²,
-  // bouwjaar, energielabel, woningtype, samenvattingstekst & laatste transactiedatum)
+  // Verrijk geselecteerde percelen rustig en sequentieel database-first via `/api/pdok/surface-areas`
+  // (inclusief perceel-m², binnenruimte-m², bouwjaar, energielabel, omschrijving & 0-credit transactieping).
+  // - Max. 1 lopend verzoek tegelijk in nette batches van 12 (geen zelf-annulering bij state-merge).
+  // - Bij grote voorselecties (> 24) verrijken we eerst de eerste 24 zichtbare percelen als preview;
+  //   zodra de gebruiker op "Volg alle" klikt haalt `usePortfolioEnrichmentQueue` alle WOZ-waarden rustig op.
   const requestedSurfaceCodesRef = React.useRef<Set<string>>(new Set());
+  const surfaceQueueRef = React.useRef<SelectedParcel[]>([]);
+  const surfaceWorkerRunningRef = React.useRef(false);
+  const surfaceUnmountAbortRef = React.useRef<AbortController | null>(null);
+
+  React.useEffect(() => {
+    const controller = new AbortController();
+    surfaceUnmountAbortRef.current = controller;
+    return () => {
+      controller.abort();
+      surfaceWorkerRunningRef.current = false;
+      surfaceQueueRef.current = [];
+    };
+  }, []);
+
   React.useEffect(() => {
     const missing: SelectedParcel[] = [];
     for (const p of selectedMap.values()) {
@@ -198,33 +217,40 @@ export function KaartExplorer() {
     }
     if (missing.length === 0) return;
 
-    const batch = missing.slice(0, 50);
-    for (const p of batch) {
+    // Beperk voorselectie-preview tot max. 24 percelen per grote blokselectie om externe API's te sparen
+    const toEnqueue = missing.slice(0, 24);
+    for (const p of toEnqueue) {
       requestedSurfaceCodesRef.current.add(p.kadastraleAanduiding);
+      surfaceQueueRef.current.push(p);
     }
 
-    const controller = new AbortController();
-    fetch("/api/pdok/surface-areas", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        parcels: batch.map((p) => ({
-          kadastraleAanduiding: p.kadastraleAanduiding,
-          bagAdres: p.bagAdres ?? null,
-          postcode: p.postcode ?? null,
-          huisnummer: p.huisnummer ?? null,
-          adresseerbaarobjectId: p.adresseerbaarobjectId ?? null,
-          centroidLngLat: p.centroidLngLat,
-          perceelOppervlakteM2: p.oppervlakte ?? null,
-          woonOppervlakteM2: p.woonOppervlakteM2 ?? null,
-        })),
-      }),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then(
-        (
-          payload: {
+    if (surfaceWorkerRunningRef.current) return;
+    surfaceWorkerRunningRef.current = true;
+
+    const drainQueue = async () => {
+      const signal = surfaceUnmountAbortRef.current?.signal;
+      while (surfaceQueueRef.current.length > 0 && !signal?.aborted) {
+        const batch = surfaceQueueRef.current.splice(0, 12);
+        try {
+          const res = await fetch("/api/pdok/surface-areas", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal,
+            body: JSON.stringify({
+              parcels: batch.map((p) => ({
+                kadastraleAanduiding: p.kadastraleAanduiding,
+                bagAdres: p.bagAdres ?? null,
+                postcode: p.postcode ?? null,
+                huisnummer: p.huisnummer ?? null,
+                adresseerbaarobjectId: p.adresseerbaarobjectId ?? null,
+                centroidLngLat: p.centroidLngLat,
+                perceelOppervlakteM2: p.oppervlakte ?? null,
+                woonOppervlakteM2: p.woonOppervlakteM2 ?? null,
+              })),
+            }),
+          });
+          if (!res.ok) continue;
+          const payload = (await res.json()) as {
             results?: Array<{
               kadastraleAanduiding: string;
               perceelOppervlakteM2: number | null;
@@ -243,17 +269,19 @@ export function KaartExplorer() {
               wozPeildatum?: string | null;
               latestTransactiedatum?: string | null;
             }>;
-          } | null
-        ) => {
-          if (!payload?.results?.length) return;
+          } | null;
+
+          if (!payload?.results?.length || signal?.aborted) continue;
           setSelectedMap((prev) => {
             let changed = false;
             const next = new Map(prev);
             for (const r of payload.results!) {
               const cur = next.get(r.kadastraleAanduiding);
               if (!cur) continue;
-              const nextOpp = cur.oppervlakte ?? r.perceelOppervlakteM2 ?? undefined;
-              const nextWoon = cur.woonOppervlakteM2 ?? r.woonOppervlakteM2 ?? null;
+              const nextOpp =
+                cur.oppervlakte ?? r.perceelOppervlakteM2 ?? undefined;
+              const nextWoon =
+                cur.woonOppervlakteM2 ?? r.woonOppervlakteM2 ?? null;
               const nextAdres = cur.bagAdres ?? r.bagAdres ?? undefined;
               const nextPc = cur.postcode ?? r.postcode ?? undefined;
               const nextNr = cur.huisnummer ?? r.huisnummer ?? undefined;
@@ -303,83 +331,18 @@ export function KaartExplorer() {
             }
             return changed ? next : prev;
           });
+        } catch {
+          // Negeer netwerk/abort-fouten geruisloos
         }
-      )
-      .catch(() => {
-        // Negeer netwerk/abort-fouten geruisloos
-      });
 
-    return () => controller.abort();
-  }, [selectedMap, setSelectedMap]);
-
-  // Haal automatisch via Altum AI 0-credit ping de laatste transactiedatum op voor geselecteerde percelen
-  const requestedPingCodesRef = React.useRef<Set<string>>(new Set());
-  React.useEffect(() => {
-    const missing: SelectedParcel[] = [];
-    for (const p of selectedMap.values()) {
-      if (
-        p.latestTransactiedatum === undefined &&
-        !requestedPingCodesRef.current.has(p.kadastraleAanduiding)
-      ) {
-        missing.push(p);
+        if (surfaceQueueRef.current.length > 0 && !signal?.aborted) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 250));
+        }
       }
-    }
-    if (missing.length === 0) return;
+      surfaceWorkerRunningRef.current = false;
+    };
 
-    const batch = missing.slice(0, 50);
-    for (const p of batch) {
-      requestedPingCodesRef.current.add(p.kadastraleAanduiding);
-    }
-
-    const controller = new AbortController();
-    fetch("/api/transactions/ping", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        parcels: batch.map((p) => ({
-          kadastraleAanduiding: p.kadastraleAanduiding,
-          bagAdres: p.bagAdres ?? null,
-          postcode: p.postcode ?? null,
-          huisnummer: p.huisnummer ?? null,
-          centroidLngLat: p.centroidLngLat,
-        })),
-      }),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then(
-        (
-          payload: {
-            results?: Array<{
-              kadastraleAanduiding: string;
-              latestTransactiedatum: string | null;
-            }>;
-          } | null
-        ) => {
-          if (!payload?.results?.length) return;
-          setSelectedMap((prev) => {
-            let changed = false;
-            const next = new Map(prev);
-            for (const r of payload.results!) {
-              const cur = next.get(r.kadastraleAanduiding);
-              if (!cur) continue;
-              if (cur.latestTransactiedatum !== r.latestTransactiedatum) {
-                changed = true;
-                next.set(r.kadastraleAanduiding, {
-                  ...cur,
-                  latestTransactiedatum: r.latestTransactiedatum,
-                });
-              }
-            }
-            return changed ? next : prev;
-          });
-        }
-      )
-      .catch(() => {
-        // Negeer netwerk/abort-fouten geruisloos
-      });
-
-    return () => controller.abort();
+    void drainQueue();
   }, [selectedMap, setSelectedMap]);
 
   const followedAreas = React.useMemo(
@@ -1220,11 +1183,15 @@ export function KaartExplorer() {
         }
       );
     } else {
+      const count = selectedParcels.length;
       followMutation.mutate(selectedParcels.map(toFollowInput), {
         onSuccess: () => {
           showFeedback({
             type: "success",
-            message: `${selectedParcels.length} perceel/percelen opgeslagen in Mijn Omgeving.`,
+            message:
+              count > 12
+                ? `${count} percelen direct opgeslagen · WOZ-waarden worden rustig in batches opgehaald.`
+                : `${count} ${count === 1 ? "perceel" : "percelen"} opgeslagen in Mijn Omgeving.`,
           });
         },
         onError: (err) => {
@@ -1412,25 +1379,71 @@ export function KaartExplorer() {
 
         {/* Bovenste bedieningslaag: mobiel gestapeld (full-width zoekbalk + compacte periode & controls), desktop links/rechts */}
         <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-2 md:flex-row md:items-start md:justify-between md:gap-3">
-          {/* Links / Boven: Hiërarchische zoekbalk + Periode-tijdsbalk */}
-          <div className="pointer-events-auto relative z-30 flex w-full flex-col items-start gap-2 md:w-auto md:flex-row md:items-center">
-            <div className="w-full md:w-[360px] lg:w-[400px]">
-              <AddressSearch
-                onSelectLocation={handleSelectLocation}
-                onSelectArea={handleSelectArea}
+          {/* Links / Boven: Hiërarchische zoekbalk + Periode-tijdsbalk + live WOZ-batch voortgang */}
+          <div className="pointer-events-none relative z-30 flex w-full flex-col items-start gap-2 md:w-auto">
+            <div className="pointer-events-auto flex w-full flex-col items-start gap-2 md:w-auto md:flex-row md:items-center">
+              <div className="w-full md:w-[360px] lg:w-[400px]">
+                <AddressSearch
+                  onSelectLocation={handleSelectLocation}
+                  onSelectArea={handleSelectArea}
+                />
+              </div>
+
+              <PeriodTimeline
+                value={periodFilter}
+                onChange={setPeriodFilter}
+                transactionDates={allTransactionDates}
+                matchedCount={periodMatchCounts.matched}
+                totalCount={periodMatchCounts.total}
+                playback={playback}
+                align="left"
+                compact
               />
             </div>
 
-            <PeriodTimeline
-              value={periodFilter}
-              onChange={setPeriodFilter}
-              transactionDates={allTransactionDates}
-              matchedCount={periodMatchCounts.matched}
-              totalCount={periodMatchCounts.total}
-              playback={playback}
-              align="left"
-              compact
-            />
+            {enrichmentProgress.isEnriching && enrichmentProgress.totalCount > 0 && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-blue-200/80 bg-white/95 px-3 py-2 text-[11px] text-slate-700 shadow-[0_4px_20px_rgba(15,23,42,0.08)] backdrop-blur-md"
+              >
+                <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                </div>
+                <div className="min-w-[168px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 font-medium text-slate-800">
+                      <Landmark className="h-3 w-3 text-blue-600" strokeWidth={1.75} />
+                      {enrichmentProgress.rateLimited
+                        ? "Even pauzeren (API-limiet)…"
+                        : "WOZ & kenmerken ophalen"}
+                    </span>
+                    <span className="font-mono text-[10.5px] font-semibold text-blue-700 tabular-nums">
+                      {enrichmentProgress.completedCount}/
+                      {enrichmentProgress.totalCount}
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-100">
+                    <div
+                      className="h-full rounded-full bg-blue-600 transition-all duration-500 ease-out"
+                      style={{
+                        width: `${Math.max(
+                          6,
+                          Math.min(
+                            100,
+                            Math.round(
+                              (enrichmentProgress.completedCount /
+                                Math.max(1, enrichmentProgress.totalCount)) *
+                                100
+                            )
+                          )
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Rechts: Geünificeerde 2-actie control pill + ResponsiveSheet (Bottom Sheet op mobiel, kaart op desktop) */}

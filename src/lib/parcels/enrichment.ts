@@ -68,6 +68,9 @@ export interface EnrichedParcelData {
   wozWaardeEuro: number | null;
   wozPeildatum: string | null;
   wozFetchedAt: string | null;
+  /** True wanneer Altum WOZ tijdelijk een rate-limit (429) teruggaf */
+  wozRateLimited?: boolean;
+  wozRetryAfterMs?: number;
   latestTransactiedatum: string | null;
   /** True wanneer een live ping is uitgevoerd zodat de DB ook een NULL-reset mag opslaan */
   pingCheckedLive?: boolean;
@@ -378,9 +381,11 @@ export async function enrichParcelsDatabaseFirst(
       wozWaardeEuro,
       wozPeildatum,
       wozFetchedAt:
-        woz && woz.source !== "unconfigured"
+        woz && woz.source !== "unconfigured" && !woz.rateLimited
           ? nowIso
           : (cached?.wozFetchedAt ?? null),
+      wozRateLimited: Boolean(woz?.rateLimited),
+      wozRetryAfterMs: woz?.retryAfterMs,
       latestTransactiedatum,
       pingCheckedLive: pingRanLive,
       enrichedAt: pdok || ep ? nowIso : cached?.enrichedAt ?? nowIso,

@@ -58,6 +58,8 @@ export interface PortfolioParcelItem {
   wozWaardeEuro?: number | null;
   /** Waardepeildatum van de WOZ-waarde (ISO YYYY-MM-DD) */
   wozPeildatum?: string | null;
+  /** Tijdstip waarop WOZ gecontroleerd is (null = nog in wachtrij voor batch-ophaling) */
+  wozFetchedAt?: string | null;
   /** Tijdstip laatste centrale database-verrijking */
   enrichedAt?: string | null;
   centroidLngLat: [number, number];

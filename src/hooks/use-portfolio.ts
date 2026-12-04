@@ -1,5 +1,6 @@
 "use client";
 
+import * as React from "react";
 import {
   type QueryClient,
   useMutation,
@@ -168,6 +169,10 @@ function reconcileDemoPortfolio(payload: PortfolioPayload): PortfolioPayload {
         woningtype: existing.woningtype ?? item.woningtype,
         gebruiksdoel: existing.gebruiksdoel ?? item.gebruiksdoel,
         omschrijving: existing.omschrijving ?? item.omschrijving,
+        wozWaardeEuro: existing.wozWaardeEuro ?? item.wozWaardeEuro,
+        wozPeildatum: existing.wozPeildatum ?? item.wozPeildatum,
+        wozFetchedAt: existing.wozFetchedAt ?? item.wozFetchedAt,
+        enrichedAt: existing.enrichedAt ?? item.enrichedAt,
         latestTransactiedatum:
           existing.latestTransactiedatum ?? item.latestTransactiedatum,
       });
@@ -369,15 +374,30 @@ export function useFollowParcelsMutation() {
 
   return useMutation({
     mutationFn: async (parcels: FollowParcelInput[]) => {
-      const res = await fetch("/api/parcels/follow", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ parcels }),
-      });
-      return readJsonOrThrow<{
-        followed: PortfolioParcelItem[];
-        account: UserAccountSummary;
-      }>(res);
+      // Splits zeer grote selecties automatisch op in nette chunks van max. 200 percelen
+      const CHUNK_SIZE = 200;
+      const allFollowed: PortfolioParcelItem[] = [];
+      let latestAccount: UserAccountSummary | null = null;
+
+      for (let i = 0; i < parcels.length; i += CHUNK_SIZE) {
+        const chunk = parcels.slice(i, i + CHUNK_SIZE);
+        const res = await fetch("/api/parcels/follow", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ parcels: chunk }),
+        });
+        const data = await readJsonOrThrow<{
+          followed: PortfolioParcelItem[];
+          account: UserAccountSummary;
+        }>(res);
+        allFollowed.push(...data.followed);
+        latestAccount = data.account;
+      }
+
+      if (!latestAccount) {
+        throw new Error("Geen percelen opgegeven om te volgen");
+      }
+      return { followed: allFollowed, account: latestAccount };
     },
     onMutate: async (newParcels) => {
       portfolioMutationEpoch++;
@@ -396,6 +416,9 @@ export function useFollowParcelsMutation() {
           prevPortfolio.parcels.map((p) =>
             p.kadastraleAanduiding.trim().toUpperCase()
           )
+        );
+        const newCodeSet = new Set(
+          newParcels.map((n) => n.kadastraleAanduiding.trim().toUpperCase())
         );
         const nowIso = new Date().toISOString();
         const optimisticAdded: PortfolioParcelItem[] = newParcels
@@ -419,6 +442,9 @@ export function useFollowParcelsMutation() {
               energielabel: p.energielabel ?? null,
               energielabelGeldigTot: p.energielabelGeldigTot ?? null,
               omschrijving: p.omschrijving ?? null,
+              wozWaardeEuro: p.wozWaardeEuro ?? null,
+              wozPeildatum: p.wozPeildatum ?? null,
+              wozFetchedAt: p.wozWaardeEuro != null ? nowIso : null,
               centroidMercator: p.centroidMercator,
               centroidLngLat: p.centroidLngLat ?? [4.8937, 52.3733],
               unlockedKoopsomCents: null,
@@ -434,14 +460,11 @@ export function useFollowParcelsMutation() {
 
         const nextParcels = [
           ...optimisticAdded,
-          ...prevPortfolio.parcels.map((existing) => {
-            const match = newParcels.find(
-              (n) =>
-                n.kadastraleAanduiding.trim().toUpperCase() ===
-                existing.kadastraleAanduiding.trim().toUpperCase()
-            );
-            return match ? { ...existing, isFollowed: true } : existing;
-          }),
+          ...prevPortfolio.parcels.map((existing) =>
+            newCodeSet.has(existing.kadastraleAanduiding.trim().toUpperCase())
+              ? { ...existing, isFollowed: true }
+              : existing
+          ),
         ];
 
         const nextAccount: UserAccountSummary = {
@@ -471,7 +494,6 @@ export function useFollowParcelsMutation() {
       }
     },
     onSuccess: (data) => {
-      const epochAtSuccess = portfolioMutationEpoch;
       if (data.account.storageMode === "demo") {
         recordDemoFollow(data.followed);
       }
@@ -495,16 +517,18 @@ export function useFollowParcelsMutation() {
           }
 
           hadExistingCache = true;
+          const prevByCode = new Map(
+            old.parcels.map((p) => [p.kadastraleAanduiding.trim().toUpperCase(), p])
+          );
           const merged: PortfolioParcelItem[] = [];
           const seen = new Set<string>();
 
-          // Plaats zojuist gevolgde percelen vooraan met echte server-ID's
+          // Plaats zojuist gevolgde percelen vooraan met echte server-ID's (O(N))
           for (const item of data.followed) {
             const code = item.kadastraleAanduiding.trim().toUpperCase();
+            if (seen.has(code)) continue;
             seen.add(code);
-            const prev = old.parcels.find(
-              (p) => p.kadastraleAanduiding.trim().toUpperCase() === code
-            );
+            const prev = prevByCode.get(code);
             merged.push({
               ...prev,
               ...item,
@@ -515,6 +539,9 @@ export function useFollowParcelsMutation() {
               woningtype: item.woningtype ?? prev?.woningtype ?? null,
               gebruiksdoel: item.gebruiksdoel ?? prev?.gebruiksdoel ?? null,
               omschrijving: item.omschrijving ?? prev?.omschrijving ?? null,
+              wozWaardeEuro: item.wozWaardeEuro ?? prev?.wozWaardeEuro ?? null,
+              wozPeildatum: item.wozPeildatum ?? prev?.wozPeildatum ?? null,
+              wozFetchedAt: item.wozFetchedAt ?? prev?.wozFetchedAt ?? null,
               latestTransactiedatum:
                 item.latestTransactiedatum ?? prev?.latestTransactiedatum ?? null,
               isFollowed: true,
@@ -548,22 +575,6 @@ export function useFollowParcelsMutation() {
         void queryClient.invalidateQueries({
           queryKey: PORTFOLIO_QUERY_KEYS.portfolio,
         });
-        return;
-      }
-
-      // Haal 3,5s later stilletjes verrijkingsdata (energielabel/omschrijving/transactiedatum) op
-      // die op de server non-blocking via Next.js after() zijn opgeslagen.
-      const needsEnrichmentSync = data.followed.some(
-        (p) => !p.energielabel || !p.omschrijving || !p.latestTransactiedatum
-      );
-      if (needsEnrichmentSync && typeof window !== "undefined") {
-        window.setTimeout(() => {
-          if (portfolioMutationEpoch !== epochAtSuccess) return;
-          void queryClient.refetchQueries({
-            queryKey: PORTFOLIO_QUERY_KEYS.portfolio,
-            type: "active",
-          });
-        }, 3500);
       }
     },
   });
@@ -760,6 +771,12 @@ export function useBulkUnlockMutation() {
               energielabelGeldigTot:
                 hit.energielabelGeldigTot ?? p.energielabelGeldigTot,
               omschrijving: hit.omschrijving ?? p.omschrijving,
+              wozWaardeEuro: hit.wozWaardeEuro ?? p.wozWaardeEuro,
+              wozPeildatum: hit.wozPeildatum ?? p.wozPeildatum,
+              wozFetchedAt:
+                hit.wozWaardeEuro != null
+                  ? (p.wozFetchedAt ?? new Date().toISOString())
+                  : p.wozFetchedAt,
             };
           });
 
@@ -786,6 +803,10 @@ export function useBulkUnlockMutation() {
               energielabel: hit.energielabel ?? null,
               energielabelGeldigTot: hit.energielabelGeldigTot ?? null,
               omschrijving: hit.omschrijving ?? null,
+              wozWaardeEuro: hit.wozWaardeEuro ?? null,
+              wozPeildatum: hit.wozPeildatum ?? null,
+              wozFetchedAt:
+                hit.wozWaardeEuro != null ? new Date().toISOString() : null,
               centroidMercator: src?.centroidMercator ?? { x: 544764, y: 6867879 },
               centroidLngLat: src?.centroidLngLat ?? [4.8937, 52.3733],
               unlockedKoopsomCents: hit.koopsomCents,
@@ -815,4 +836,244 @@ export function useBulkUnlockMutation() {
       );
     },
   });
+}
+
+export interface PortfolioEnrichmentProgress {
+  isEnriching: boolean;
+  pendingCount: number;
+  completedCount: number;
+  totalCount: number;
+  rateLimited: boolean;
+}
+
+interface EnrichBatchResponse {
+  processedCount: number;
+  wozFoundCount: number;
+  remainingCount: number;
+  rateLimited: boolean;
+  retryAfterMs: number;
+  updatedParcels: PortfolioParcelItem[];
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function waitUntilTabVisible(signal: AbortSignal): Promise<void> {
+  if (
+    typeof document === "undefined" ||
+    document.visibilityState === "visible" ||
+    signal.aborted
+  ) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const onChange = () => {
+      if (document.visibilityState === "visible") {
+        cleanup();
+        resolve();
+      }
+    };
+    const onAbort = () => {
+      cleanup();
+      resolve();
+    };
+    const cleanup = () => {
+      document.removeEventListener("visibilitychange", onChange);
+      signal.removeEventListener("abort", onAbort);
+    };
+    document.addEventListener("visibilitychange", onChange);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Rustige, API-vriendelijke client-side batch-coördinator voor grote portefeuilles (bijv. 100+ percelen).
+ *
+ * - Detecteert automatisch gevolgde/gekochte percelen zonder `wozFetchedAt` (of `enrichedAt`).
+ * - Verwerkt in kalme, sequentiële batches van 12 via `POST /api/parcels/enrich-batch` (0 parallelle storm).
+ * - Respecteert HTTP 429 backoff (`retryAfterMs`), pauzeert automatisch bij verborgen tabblad en
+ *   werkt de kaart + portefeuilleregel live na elke batch bij zodat WOZ-waarden direct opkomen.
+ */
+export function usePortfolioEnrichmentQueue(
+  parcels: PortfolioParcelItem[] | undefined
+): PortfolioEnrichmentProgress {
+  const queryClient = useQueryClient();
+
+  const pendingCodesKey = React.useMemo(() => {
+    if (!parcels || parcels.length === 0) return "";
+    let count = 0;
+    for (const p of parcels) {
+      if (p.wozFetchedAt == null || p.enrichedAt == null) {
+        count++;
+      }
+    }
+    return count > 0 ? String(count) : "";
+  }, [parcels]);
+
+  const initialPendingCount = pendingCodesKey ? Number(pendingCodesKey) : 0;
+
+  const [progress, setProgress] = React.useState<PortfolioEnrichmentProgress>({
+    isEnriching: false,
+    pendingCount: 0,
+    completedCount: 0,
+    totalCount: 0,
+    rateLimited: false,
+  });
+
+  const isRunningRef = React.useRef(false);
+  const abortControllerRef = React.useRef<AbortController | null>(null);
+  const lastErrorStoppedAtRef = React.useRef<number>(0);
+
+  React.useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+      isRunningRef.current = false;
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (initialPendingCount === 0) return;
+    if (isRunningRef.current) return;
+    // Voorkom onmiddellijke herstart alleen als de queue net stopte door fouten of onbeschikbare API
+    if (Date.now() - lastErrorStoppedAtRef.current < 15_000) return;
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    isRunningRef.current = true;
+
+    const runQueue = async () => {
+      let sessionTotal = initialPendingCount;
+      let sessionCompleted = 0;
+      let consecutiveErrors = 0;
+      let stoppedWithFailure = false;
+      const MAX_BATCHES = 50; // Dekking tot 600 percelen (> Pro-limiet 500)
+
+      setProgress({
+        isEnriching: true,
+        pendingCount: initialPendingCount,
+        completedCount: 0,
+        totalCount: sessionTotal,
+        rateLimited: false,
+      });
+
+      // Korte rustpauze (700ms) zodat de eerste server-side `after()` warmup
+      // op kleine selecties niet dubbel hoeft te draaien
+      await sleepAbortable(700, controller.signal);
+
+      for (let batchIdx = 0; batchIdx < MAX_BATCHES; batchIdx++) {
+        if (controller.signal.aborted) break;
+        await waitUntilTabVisible(controller.signal);
+        if (controller.signal.aborted) break;
+
+        try {
+          const res = await fetch("/api/parcels/enrich-batch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ limit: 12 }),
+            signal: controller.signal,
+          });
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+          const data = (await res.json()) as EnrichBatchResponse;
+          consecutiveErrors = 0;
+
+          if (data.updatedParcels && data.updatedParcels.length > 0) {
+            const updatedByCode = new Map(
+              data.updatedParcels.map((p) => [
+                p.kadastraleAanduiding.trim().toUpperCase(),
+                p,
+              ])
+            );
+
+            queryClient.setQueryData<PortfolioPayload | undefined>(
+              PORTFOLIO_QUERY_KEYS.portfolio,
+              (old) => {
+                if (!old) return old;
+                let changed = false;
+                const nextParcels = old.parcels.map((existing) => {
+                  const code = existing.kadastraleAanduiding.trim().toUpperCase();
+                  const fresh = updatedByCode.get(code);
+                  if (!fresh) return existing;
+                  changed = true;
+                  return {
+                    ...existing,
+                    ...fresh,
+                    isFollowed: existing.isFollowed || fresh.isFollowed,
+                  };
+                });
+                if (!changed) return old;
+                const nextPayload: PortfolioPayload = {
+                  ...old,
+                  parcels: nextParcels,
+                };
+                writePortfolioSnapshot(nextPayload);
+                return nextPayload;
+              }
+            );
+          }
+
+          sessionCompleted += data.processedCount;
+          sessionTotal = Math.max(
+            sessionTotal,
+            sessionCompleted + data.remainingCount
+          );
+
+          setProgress({
+            isEnriching: data.remainingCount > 0,
+            pendingCount: data.remainingCount,
+            completedCount: Math.min(sessionCompleted, sessionTotal),
+            totalCount: sessionTotal,
+            rateLimited: data.rateLimited,
+          });
+
+          if (data.remainingCount <= 0) break;
+          if (data.processedCount === 0 && !data.rateLimited) {
+            stoppedWithFailure = true;
+            break;
+          }
+
+          // Rustige pacing tussen batches (650ms standaard, of Server Retry-After bij 429)
+          const delayMs = data.rateLimited
+            ? Math.max(2500, data.retryAfterMs || 3500)
+            : 650;
+          await sleepAbortable(delayMs, controller.signal);
+        } catch (err) {
+          if ((err as Error).name === "AbortError") break;
+          consecutiveErrors++;
+          if (consecutiveErrors >= 3) {
+            stoppedWithFailure = true;
+            break;
+          }
+          await sleepAbortable(2000 * consecutiveErrors, controller.signal);
+        }
+      }
+
+      isRunningRef.current = false;
+      lastErrorStoppedAtRef.current = stoppedWithFailure ? Date.now() : 0;
+      if (!controller.signal.aborted) {
+        setProgress((prev) => ({
+          ...prev,
+          isEnriching: false,
+          rateLimited: false,
+        }));
+      }
+    };
+
+    void runQueue();
+  }, [initialPendingCount, queryClient]);
+
+  return progress;
 }

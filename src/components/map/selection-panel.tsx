@@ -78,9 +78,11 @@ export function SelectionPanel({
   onDismissFeedback,
 }: SelectionPanelProps) {
   const [expandedCode, setExpandedCode] = React.useState<string | null>(null);
+  const [visibleLimit, setVisibleLimit] = React.useState<number>(40);
 
   // Bij 1 geselecteerd perceel tonen we altijd direct de volledige details + Street View;
-  // bij meerdere percelen klappen we het laatst aangeklikte (of handmatig gekozen) perceel uit.
+  // bij een handmatige kleine selectie (<= 8) klappen we het laatst aangeklikte perceel uit;
+  // bij grote blokselecties (> 8) blijven rijen compact tot de gebruiker er een aanklikt.
   const effectiveExpandedCode = React.useMemo(() => {
     if (selectedParcels.length === 0) return null;
     if (selectedParcels.length === 1) {
@@ -92,8 +94,38 @@ export function SelectionPanel({
     ) {
       return expandedCode;
     }
-    return selectedParcels[selectedParcels.length - 1].kadastraleAanduiding;
+    if (selectedParcels.length <= 8) {
+      return selectedParcels[selectedParcels.length - 1].kadastraleAanduiding;
+    }
+    return null;
   }, [selectedParcels, expandedCode]);
+
+  const effectiveVisibleLimit =
+    selectedParcels.length <= 40 ? 40 : visibleLimit;
+
+  const visibleParcels = React.useMemo(() => {
+    if (selectedParcels.length <= effectiveVisibleLimit) {
+      return selectedParcels;
+    }
+    const sliced = selectedParcels.slice(0, effectiveVisibleLimit);
+    if (
+      effectiveExpandedCode &&
+      !sliced.some((p) => p.kadastraleAanduiding === effectiveExpandedCode)
+    ) {
+      const target = selectedParcels.find(
+        (p) => p.kadastraleAanduiding === effectiveExpandedCode
+      );
+      if (target) {
+        return [target, ...sliced];
+      }
+    }
+    return sliced;
+  }, [selectedParcels, effectiveVisibleLimit, effectiveExpandedCode]);
+
+  const hiddenParcelsCount = Math.max(
+    0,
+    selectedParcels.length - visibleParcels.length
+  );
 
   const { totalPerceelM2, totalWoonM2 } = React.useMemo(
     () =>
@@ -224,7 +256,7 @@ export function SelectionPanel({
       {selectedParcels.length > 0 && (
         <div className="flex-1 overflow-y-auto">
           <ul className="divide-y divide-slate-100">
-            {selectedParcels.map((parcel) => {
+            {visibleParcels.map((parcel) => {
               const isFollowed = followedIds.has(parcel.kadastraleAanduiding);
               const portfolioEntry = portfolioByCode[parcel.kadastraleAanduiding];
               const unlockedCents = portfolioEntry?.unlockedKoopsomCents ?? null;
@@ -409,6 +441,7 @@ export function SelectionPanel({
                         omschrijving={omschrijving}
                         wozWaardeEuro={wozWaardeEuro}
                         wozPeildatum={wozPeildatum}
+                        wozFetchedAt={portfolioEntry?.wozFetchedAt ?? null}
                         unlockedKoopsomCents={unlockedCents}
                         unlockedTransactiedatum={unlockedDate}
                         latestTransactiedatum={latestTxDate}
@@ -422,12 +455,45 @@ export function SelectionPanel({
               );
             })}
           </ul>
+
+          {hiddenParcelsCount > 0 && (
+            <div className="flex items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-4 py-2.5 text-[11px]">
+              <span className="text-slate-500 tabular-nums">
+                {visibleParcels.length} van {selectedParcels.length} zichtbaar
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((n) => n + 40)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 transition-colors hover:bg-slate-100 cursor-pointer"
+                >
+                  Toon {Math.min(40, hiddenParcelsCount)} meer
+                </button>
+                {hiddenParcelsCount > 40 && (
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit(selectedParcels.length)}
+                    className="font-medium text-slate-500 transition-colors hover:text-slate-900 cursor-pointer"
+                  >
+                    Alles
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
       {/* Actiebalk */}
       {selectedParcels.length > 0 && (
         <div className="space-y-2 border-t border-slate-100 bg-slate-50/50 p-3">
+          {selectedParcels.length > 24 && !allSelectedFollowed && (
+            <p className="rounded-lg bg-blue-50/70 px-2.5 py-1.5 text-[10.5px] leading-snug text-blue-900/85">
+              Alle {selectedParcels.length} percelen worden direct opgeslagen;
+              WOZ-waarden en kenmerken laden daarna rustig in batches.
+            </p>
+          )}
+
           <div className="grid grid-cols-2 gap-2">
             <Button
               type="button"
@@ -445,7 +511,11 @@ export function SelectionPanel({
               ) : (
                 <Bell className="h-3.5 w-3.5" strokeWidth={1.75} />
               )}
-              {allSelectedFollowed ? "Gevolgd" : "Volgen"}
+              {allSelectedFollowed
+                ? "Gevolgd"
+                : selectedParcels.length > 1
+                  ? `Volg alle (${selectedParcels.length})`
+                  : "Volgen"}
             </Button>
 
             <Button

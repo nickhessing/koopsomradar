@@ -35,11 +35,11 @@ const FollowItemSchema = z.object({
 });
 
 const FollowBodySchema = z.object({
-  parcels: z.array(FollowItemSchema).min(1).max(200),
+  parcels: z.array(FollowItemSchema).min(1).max(500),
 });
 
 const UnfollowBodySchema = z.object({
-  kadastraleAanduidingen: z.array(z.string().trim().min(3).max(64)).min(1).max(200),
+  kadastraleAanduidingen: z.array(z.string().trim().min(3).max(64)).min(1).max(500),
 });
 
 export async function POST(request: NextRequest) {
@@ -83,9 +83,12 @@ export async function POST(request: NextRequest) {
     const repo = await getPortfolioRepository();
     const result = await repo.followParcels(userId, normalized);
 
-    // Voer ontbrekende PDOK/EP-Online/Altum-verrijking niet-blokkerend op de achtergrond uit
+    // Warm direct de eerste 12 percelen op via `after()` zodat kleine selecties direct
+    // compleet zijn (ook als het tabblad sluit). Bij grotere selecties (bijv. 100+) pakt
+    // `usePortfolioEnrichmentQueue` de rest rustig in batches van 12 via `/api/parcels/enrich-batch`.
+    const immediateWarmup = normalized.slice(0, 12);
     after(async () => {
-      await enrichFollowedParcelsInBackground(normalized);
+      await enrichFollowedParcelsInBackground(immediateWarmup);
     });
 
     return NextResponse.json(result, {

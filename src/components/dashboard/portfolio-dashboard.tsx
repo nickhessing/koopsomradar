@@ -12,6 +12,7 @@ import {
   Download,
   Grid2x2,
   Hash,
+  Landmark,
   Layers,
   List,
   Loader2,
@@ -45,6 +46,7 @@ import {
   useAccountQuery,
   useBulkUnlockMutation,
   useFollowParcelsMutation,
+  usePortfolioEnrichmentQueue,
   usePortfolioQuery,
   useUnfollowParcelsMutation,
 } from "@/hooks/use-portfolio";
@@ -231,6 +233,8 @@ export function PortfolioDashboard() {
     [portfolioData?.parcels]
   );
 
+  const enrichmentProgress = usePortfolioEnrichmentQueue(allParcels);
+
   const followedAreas = React.useMemo(
     () => followedAreasData?.areas ?? [],
     [followedAreasData?.areas]
@@ -404,6 +408,34 @@ export function PortfolioDashboard() {
       );
     });
   }, [allParcels, filterTab, searchQuery, periodActive, periodFilter]);
+
+  const listFilterKey = `${filterTab}|${searchQuery.trim().toLowerCase()}|${periodFilter.preset}|${periodFilter.from ?? ""}|${periodFilter.to ?? ""}`;
+  const [visibleState, setVisibleState] = React.useState<{
+    key: string;
+    limit: number;
+  }>({ key: "", limit: 50 });
+
+  const effectiveParcelLimit = React.useMemo(() => {
+    const base = visibleState.key === listFilterKey ? visibleState.limit : 50;
+    if (!focusedCode) return base;
+    const idx = filteredParcels.findIndex(
+      (p) => p.kadastraleAanduiding === focusedCode
+    );
+    return idx >= base ? idx + 10 : base;
+  }, [visibleState, listFilterKey, focusedCode, filteredParcels]);
+
+  const visibleParcels = React.useMemo(
+    () =>
+      filteredParcels.length <= effectiveParcelLimit
+        ? filteredParcels
+        : filteredParcels.slice(0, effectiveParcelLimit),
+    [filteredParcels, effectiveParcelLimit]
+  );
+
+  const hiddenParcelsCount = Math.max(
+    0,
+    filteredParcels.length - visibleParcels.length
+  );
 
   const stats = React.useMemo(() => {
     let unlocked = 0;
@@ -966,6 +998,51 @@ export function PortfolioDashboard() {
                 />
               )}
 
+              {/* Live WOZ & kenmerken batch-voortgangsbalk */}
+              {enrichmentProgress.isEnriching &&
+                enrichmentProgress.totalCount > 0 && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="border-b border-blue-100 bg-blue-50/55 px-4 py-2.5 text-[11px]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-blue-950">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
+                        <Landmark
+                          className="h-3 w-3 text-blue-600"
+                          strokeWidth={1.75}
+                        />
+                        {enrichmentProgress.rateLimited
+                          ? "Even pauzeren (API-limiet)…"
+                          : "WOZ & kenmerken bijwerken"}
+                      </span>
+                      <span className="font-mono text-[10.5px] font-semibold text-blue-700 tabular-nums">
+                        {enrichmentProgress.completedCount}/
+                        {enrichmentProgress.totalCount}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-blue-100">
+                      <div
+                        className="h-full rounded-full bg-blue-600 transition-all duration-500 ease-out"
+                        style={{
+                          width: `${Math.max(
+                            6,
+                            Math.min(
+                              100,
+                              Math.round(
+                                (enrichmentProgress.completedCount /
+                                  Math.max(1, enrichmentProgress.totalCount)) *
+                                  100
+                              )
+                            )
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
               {/* Scrollbare Portefeuillelijst (Gebieden + Percelen) */}
               <div className="flex-1 overflow-y-auto">
                 {isPortfolioLoading ? (
@@ -1073,7 +1150,7 @@ export function PortfolioDashboard() {
                           </div>
                         )}
                         <ul className="divide-y divide-slate-100">
-                          {filteredParcels.map((parcel) => {
+                          {visibleParcels.map((parcel) => {
                             const isFocused =
                               focusedCode === parcel.kadastraleAanduiding;
                             const needsUnlock =
@@ -1327,6 +1404,7 @@ export function PortfolioDashboard() {
                                       omschrijving={parcel.omschrijving}
                                       wozWaardeEuro={parcel.wozWaardeEuro}
                                       wozPeildatum={parcel.wozPeildatum}
+                                      wozFetchedAt={parcel.wozFetchedAt}
                                       unlockedKoopsomCents={
                                         parcel.unlockedKoopsomCents
                                       }
@@ -1375,6 +1453,43 @@ export function PortfolioDashboard() {
                             );
                           })}
                         </ul>
+
+                        {hiddenParcelsCount > 0 && (
+                          <div className="flex items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-4 py-2.5 text-[11px]">
+                            <span className="text-slate-500 tabular-nums">
+                              {visibleParcels.length} van{" "}
+                              {filteredParcels.length} zichtbaar
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setVisibleState({
+                                    key: listFilterKey,
+                                    limit: effectiveParcelLimit + 50,
+                                  })
+                                }
+                                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 transition-colors hover:bg-slate-100 cursor-pointer"
+                              >
+                                Toon {Math.min(50, hiddenParcelsCount)} meer
+                              </button>
+                              {hiddenParcelsCount > 50 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setVisibleState({
+                                      key: listFilterKey,
+                                      limit: filteredParcels.length,
+                                    })
+                                  }
+                                  className="font-medium text-slate-500 transition-colors hover:text-slate-900 cursor-pointer"
+                                >
+                                  Alles
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

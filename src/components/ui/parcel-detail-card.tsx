@@ -37,6 +37,8 @@ export interface ParcelDetailCardProps {
   omschrijving?: string | null;
   wozWaardeEuro?: number | null;
   wozPeildatum?: string | null;
+  /** Tijdstip waarop WOZ gecontroleerd is (null = nog in batch-wachtrij) */
+  wozFetchedAt?: string | null;
   unlockedKoopsomCents?: number | null;
   unlockedTransactiedatum?: string | null;
   latestTransactiedatum?: string | null;
@@ -75,6 +77,7 @@ export function ParcelDetailCard({
   omschrijving,
   wozWaardeEuro,
   wozPeildatum,
+  wozFetchedAt,
   unlockedKoopsomCents,
   unlockedTransactiedatum,
   latestTransactiedatum,
@@ -268,6 +271,10 @@ export function ParcelDetailCard({
                     </span>
                   )}
                 </>
+              ) : wozFetchedAt ? (
+                <span className="font-normal text-slate-400">
+                  Geen WOZ geregistreerd
+                </span>
               ) : (
                 <span className="font-normal text-slate-400">
                   Wordt opgehaald…

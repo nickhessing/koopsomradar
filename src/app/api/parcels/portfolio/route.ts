@@ -15,16 +15,12 @@ export async function GET() {
       repo.getAccountSummary(userId),
     ]);
 
-    // Vul ontbrekende WOZ-waarden of verouderde transactiedatum-pings voor reeds
-    // gevolgde/gekochte woningen geruisloos op de achtergrond aan (0ms vertraging).
+    // Warm maximaal 8 ontbrekende percelen stil op de achtergrond op (0ms vertraging);
+    // grotere aantallen worden door de client-batchwachtrij (`/api/parcels/enrich-batch`)
+    // rustig en met voortgangsindicator verwerkt.
     const candidatesForBackfill = parcels
-      .filter(
-        (p) =>
-          p.wozWaardeEuro == null ||
-          p.omschrijving == null ||
-          (p.unlockedKoopsomCents == null && p.latestTransactiedatum == null)
-      )
-      .slice(0, 25);
+      .filter((p) => p.wozFetchedAt == null || p.omschrijving == null)
+      .slice(0, 8);
 
     if (candidatesForBackfill.length > 0) {
       after(async () => {
