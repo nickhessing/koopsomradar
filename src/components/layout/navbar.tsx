@@ -1,10 +1,17 @@
 "use client";
 
+import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import { Coins, Layers, Map as MapIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useAccountQuery } from "@/hooks/use-portfolio";
+import {
+  prefetchPortfolioData,
+  useAccountQuery,
+} from "@/hooks/use-portfolio";
+import { prefetchFollowedAreas } from "@/hooks/use-areas";
+import { prefetchBasemapStyle } from "@/lib/pdok/map-config";
 import { NotificationsMenu } from "./notifications-menu";
 
 const NAV_ITEMS = [
@@ -15,7 +22,22 @@ const NAV_ITEMS = [
 
 export function Navbar() {
   const pathname = usePathname();
+  const queryClient = useQueryClient();
   const { data: account } = useAccountQuery();
+
+  const warmSharedResources = React.useCallback(() => {
+    prefetchPortfolioData(queryClient);
+    prefetchFollowedAreas(queryClient);
+    prefetchBasemapStyle("brt");
+  }, [queryClient]);
+
+  // Warm cache in de achtergrond zodra de browser even rust heeft
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => {
+      warmSharedResources();
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [warmSharedResources]);
 
   const creditsBalance = account?.creditsBalance;
   const unreadCount = account?.unreadMutationsCount ?? 0;
@@ -26,6 +48,8 @@ export function Navbar() {
         <div className="flex items-center gap-8">
           <Link
             href="/"
+            onMouseEnter={warmSharedResources}
+            onFocus={warmSharedResources}
             className="group flex items-center gap-2.5 focus:outline-none"
           >
             <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white transition-transform duration-150 group-hover:scale-[1.03]">
@@ -85,10 +109,13 @@ export function Navbar() {
                 href === "/dashboard"
                   ? pathname.startsWith("/dashboard")
                   : pathname === href;
+              const shouldWarm = href === "/" || href === "/dashboard";
               return (
                 <Link
                   key={href}
                   href={href}
+                  onMouseEnter={shouldWarm ? warmSharedResources : undefined}
+                  onFocus={shouldWarm ? warmSharedResources : undefined}
                   className={cn(
                     "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors",
                     active

@@ -7,7 +7,9 @@ export async function GET() {
     const userId = await getCurrentUserId();
     const repo = await getPortfolioRepository();
     const summary = await repo.getAccountSummary(userId);
-    return NextResponse.json(summary);
+    return NextResponse.json(summary, {
+      headers: { "Cache-Control": "no-store, max-age=0" },
+    });
   } catch (err) {
     if (err instanceof AppError) {
       return NextResponse.json(

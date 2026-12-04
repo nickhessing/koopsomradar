@@ -10,7 +10,10 @@ export async function GET() {
       repo.getAllFollowedParcels(userId),
       repo.getAccountSummary(userId),
     ]);
-    return NextResponse.json({ parcels, account });
+    return NextResponse.json(
+      { parcels, account },
+      { headers: { "Cache-Control": "no-store, max-age=0" } }
+    );
   } catch (err) {
     if (err instanceof AppError) {
       return NextResponse.json(

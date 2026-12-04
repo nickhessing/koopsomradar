@@ -25,7 +25,7 @@ import {
 import { DashboardSubnav } from "@/components/dashboard/dashboard-subnav";
 import { AreaParcelsList } from "@/components/areas/area-parcels-list";
 import type { MapAreaOverlayItem } from "@/lib/pdok/map-config";
-import type { PortfolioParcelItem, ViewportBBox3857 } from "@/lib/data/types";
+import type { PortfolioParcelItem } from "@/lib/data/types";
 import {
   AREA_LEVEL_META,
   type AreaLevel,
@@ -43,7 +43,6 @@ import {
   useFollowParcelsMutation,
   usePortfolioQuery,
   useUnfollowParcelsMutation,
-  useViewportParcelsQuery,
 } from "@/hooks/use-portfolio";
 import { useTimelinePlayback } from "@/hooks/use-timeline-playback";
 import {
@@ -130,9 +129,6 @@ export function PortfolioDashboard() {
   const { periodFilter, setPeriodFilter } = usePeriodFilter();
   const { filterTab, activeAreaCode, setFilterTab, setActiveAreaCode } =
     useDashboardUiState();
-  const [viewportBBox, setViewportBBox] = React.useState<ViewportBBox3857 | null>(
-    null
-  );
   const [searchQuery, setSearchQuery] = React.useState("");
   const [focusedCode, setFocusedCode] = React.useState<string | null>(null);
   const [unlockingCode, setUnlockingCode] = React.useState<string | null>(null);
@@ -210,7 +206,6 @@ export function PortfolioDashboard() {
   const { data: account } = useAccountQuery();
   const { data: portfolioData, isLoading: isPortfolioLoading } =
     usePortfolioQuery();
-  const { data: viewportData } = useViewportParcelsQuery(viewportBBox);
   const { data: followedAreasData } = useFollowedAreasQuery();
 
   const followMutation = useFollowParcelsMutation();
@@ -299,12 +294,11 @@ export function PortfolioDashboard() {
   }, [allParcels, periodActive, periodFilter]);
 
   const mapParcels = React.useMemo(() => {
-    const base = viewportData ? viewportData.parcels : allParcels;
-    if (!periodActive) return base;
-    return base.filter((p) =>
+    if (!periodActive) return allParcels;
+    return allParcels.filter((p) =>
       isDateInPeriod(getEffectiveTransactionDate(p), periodFilter)
     );
-  }, [viewportData, allParcels, periodActive, periodFilter]);
+  }, [allParcels, periodActive, periodFilter]);
 
   const followedIds = React.useMemo(
     () => mapParcels.map((p) => p.kadastraleAanduiding),
@@ -513,6 +507,13 @@ export function PortfolioDashboard() {
                     huisnummer: removed.huisnummer,
                     perceelOppervlakteM2: removed.perceelOppervlakteM2,
                     woonOppervlakteM2: removed.woonOppervlakteM2,
+                    bouwjaar: removed.bouwjaar,
+                    gebruiksdoel: removed.gebruiksdoel,
+                    woningtype: removed.woningtype,
+                    energielabel: removed.energielabel,
+                    energielabelGeldigTot: removed.energielabelGeldigTot,
+                    omschrijving: removed.omschrijving,
+                    latestTransactiedatum: removed.latestTransactiedatum,
                     centroidMercator: removed.centroidMercator,
                     centroidLngLat: removed.centroidLngLat,
                   },
@@ -1186,7 +1187,6 @@ export function PortfolioDashboard() {
             colorMetric={colorMetric}
             onColorMetricChange={setColorMetric}
             showLegend={true}
-            onViewportChange={setViewportBBox}
             onOneClickUnlockMutation={(parcel) => handleUnlockItems([parcel])}
           />
 

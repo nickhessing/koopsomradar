@@ -377,8 +377,10 @@ class PrismaPostGisRepository implements PortfolioRepository {
 
     const uniqueMap = new Map<string, FollowParcelInput>();
     for (const p of parcels) {
-      const code = p.kadastraleAanduiding.trim();
-      if (code && !uniqueMap.has(code)) uniqueMap.set(code, { ...p, kadastraleAanduiding: code });
+      const code = p.kadastraleAanduiding.trim().toUpperCase();
+      if (code && !uniqueMap.has(code)) {
+        uniqueMap.set(code, { ...p, kadastraleAanduiding: code });
+      }
     }
     const deduped = Array.from(uniqueMap.values());
     if (deduped.length === 0) {
@@ -393,14 +395,19 @@ class PrismaPostGisRepository implements PortfolioRepository {
     const existingCount = await prisma.followedParcel.count({ where: { userId } });
     const codes = deduped.map((p) => p.kadastraleAanduiding);
 
-    const alreadyFollowedRows = await prisma.$queryRaw<{ kadastrale_aanduiding: string }[]>`
-      SELECT p.kadastrale_aanduiding
-      FROM followed_parcels fp
-      JOIN parcels p ON p.id = fp.parcel_id
-      WHERE fp.user_id = ${userId}::uuid
-        AND p.kadastrale_aanduiding = ANY(${codes}::text[])
-    `;
-    const alreadySet = new Set(alreadyFollowedRows.map((r) => r.kadastrale_aanduiding));
+    const [alreadyFollowedRows, existingSharedMap] = await Promise.all([
+      prisma.$queryRaw<{ kadastrale_aanduiding: string }[]>`
+        SELECT p.kadastrale_aanduiding
+        FROM followed_parcels fp
+        JOIN parcels p ON p.id = fp.parcel_id
+        WHERE fp.user_id = ${userId}::uuid
+          AND UPPER(p.kadastrale_aanduiding) = ANY(${codes}::text[])
+      `,
+      this.getSharedParcelsByCodes(codes),
+    ]);
+    const alreadySet = new Set(
+      alreadyFollowedRows.map((r) => r.kadastrale_aanduiding.trim().toUpperCase())
+    );
     const netNewCount = codes.filter((c) => !alreadySet.has(c)).length;
 
     if (existingCount + netNewCount > maxAllowed) {
@@ -411,30 +418,39 @@ class PrismaPostGisRepository implements PortfolioRepository {
       );
     }
 
-    // Database-first verrijking (gedeeld over alle gebruikers): haalt alleen ontbrekende
-    // BAG-, EP-Online- en Altum-gegevens gratis op en slaat ze centraal op in `parcels`.
-    const existingSharedMap = await this.getSharedParcelsByCodes(codes);
-    const enrichedMap = await enrichParcelsDatabaseFirst(
-      deduped.map((item) => ({
-        kadastraleAanduiding: item.kadastraleAanduiding,
-        bagAdres: item.bagAdres,
-        postcode: item.postcode,
-        huisnummer: item.huisnummer,
-        bagVerblijfsobjectId: item.bagVerblijfsobjectId,
-        centroidLngLat:
-          item.centroidLngLat ??
-          webMercatorToLngLat(item.centroidMercator.x, item.centroidMercator.y),
-        perceelOppervlakteM2: item.perceelOppervlakteM2,
-        woonOppervlakteM2: item.woonOppervlakteM2,
-      })),
-      existingSharedMap,
-      { includeTransactionPing: true }
-    );
-
+    // Sla direct op (~15ms) met reeds bekende DB- of client-verrijking;
+    // ontbrekende externe verrijking (PDOK/EP-Online/Altum) loopt asynchroon via `after()`.
+    const nowIso = new Date().toISOString();
     await prisma.$transaction(async (tx) => {
       for (const item of deduped) {
         const { x, y } = item.centroidMercator;
-        const enriched = enrichedMap.get(item.kadastraleAanduiding.toUpperCase());
+        const cached = existingSharedMap.get(item.kadastraleAanduiding);
+        const hasClientEnrichment = Boolean(
+          item.energielabel || item.omschrijving || item.bouwjaar != null
+        );
+        const summary =
+          item.omschrijving ??
+          cached?.omschrijving ??
+          buildParcelSummaryText({
+            kadastraleAanduiding: item.kadastraleAanduiding,
+            bagAdres: item.bagAdres ?? cached?.bagAdres ?? null,
+            woningtype: item.woningtype ?? cached?.woningtype ?? null,
+            gebruiksdoel: item.gebruiksdoel ?? cached?.gebruiksdoel ?? null,
+            bouwjaar: item.bouwjaar ?? cached?.bouwjaar ?? null,
+            woonOppervlakteM2:
+              item.woonOppervlakteM2 ?? cached?.woonOppervlakteM2 ?? null,
+            perceelOppervlakteM2:
+              item.perceelOppervlakteM2 ?? cached?.perceelOppervlakteM2 ?? null,
+            energielabel: item.energielabel ?? cached?.energielabel ?? null,
+            energielabelGeldigTot:
+              item.energielabelGeldigTot ?? cached?.energielabelGeldigTot ?? null,
+            latestTransactiedatum:
+              item.latestTransactiedatum ?? cached?.latestTransactiedatum ?? null,
+          });
+        const enrichedAt =
+          cached?.enrichedAt ?? (hasClientEnrichment ? nowIso : null);
+        const lastCheckedAt =
+          cached?.lastCheckedAt ?? (item.latestTransactiedatum ? nowIso : null);
 
         const parcelRows = await tx.$queryRaw<{ id: string }[]>`
           INSERT INTO parcels (
@@ -458,21 +474,21 @@ class PrismaPostGisRepository implements PortfolioRepository {
           )
           VALUES (
             ${item.kadastraleAanduiding},
-            ${enriched?.bagAdres ?? item.bagAdres ?? null},
-            ${enriched?.postcode ?? item.postcode ?? null},
-            ${enriched?.huisnummer ?? item.huisnummer ?? null},
-            ${enriched?.bagVerblijfsobjectId ?? item.bagVerblijfsobjectId ?? null},
-            ${enriched?.perceelOppervlakteM2 ?? item.perceelOppervlakteM2 ?? null},
-            ${enriched?.woonOppervlakteM2 ?? item.woonOppervlakteM2 ?? null},
-            ${enriched?.bouwjaar ?? null},
-            ${enriched?.gebruiksdoel ?? null},
-            ${enriched?.woningtype ?? null},
-            ${enriched?.energielabel ?? null},
-            ${enriched?.energielabelGeldigTot ?? null}::date,
-            ${enriched?.omschrijving ?? null},
-            ${enriched?.enrichedAt ?? null}::timestamptz,
-            ${enriched?.latestTransactiedatum ?? null}::date,
-            ${enriched?.lastCheckedAt ?? null}::timestamptz,
+            ${item.bagAdres ?? cached?.bagAdres ?? null},
+            ${item.postcode ?? cached?.postcode ?? null},
+            ${item.huisnummer ?? cached?.huisnummer ?? null},
+            ${item.bagVerblijfsobjectId ?? cached?.bagVerblijfsobjectId ?? null},
+            ${item.perceelOppervlakteM2 ?? cached?.perceelOppervlakteM2 ?? null},
+            ${item.woonOppervlakteM2 ?? cached?.woonOppervlakteM2 ?? null},
+            ${item.bouwjaar ?? cached?.bouwjaar ?? null},
+            ${item.gebruiksdoel ?? cached?.gebruiksdoel ?? null},
+            ${item.woningtype ?? cached?.woningtype ?? null},
+            ${item.energielabel ?? cached?.energielabel ?? null},
+            ${item.energielabelGeldigTot ?? cached?.energielabelGeldigTot ?? null}::date,
+            ${summary ?? null},
+            ${enrichedAt}::timestamptz,
+            ${item.latestTransactiedatum ?? cached?.latestTransactiedatum ?? null}::date,
+            ${lastCheckedAt}::timestamptz,
             ST_SetSRID(ST_MakePoint(${x}, ${y}), 3857)
           )
           ON CONFLICT (kadastrale_aanduiding) DO UPDATE SET
@@ -516,7 +532,10 @@ class PrismaPostGisRepository implements PortfolioRepository {
     kadastraleAanduidingen: string[]
   ): Promise<{ removedCount: number; account: UserAccountSummary }> {
     await this.ensureUserExists(userId);
-    if (kadastraleAanduidingen.length === 0) {
+    const normalizedCodes = kadastraleAanduidingen
+      .map((c) => c.trim().toUpperCase())
+      .filter(Boolean);
+    if (normalizedCodes.length === 0) {
       return { removedCount: 0, account: await this.getAccountSummary(userId) };
     }
 
@@ -525,7 +544,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
       USING parcels p
       WHERE fp.parcel_id = p.id
         AND fp.user_id = ${userId}::uuid
-        AND p.kadastrale_aanduiding = ANY(${kadastraleAanduidingen}::text[])
+        AND UPPER(p.kadastrale_aanduiding) = ANY(${normalizedCodes}::text[])
     `;
 
     const account = await this.getAccountSummary(userId);
@@ -615,13 +634,14 @@ class PrismaPostGisRepository implements PortfolioRepository {
         unlocked.rechtensituatie_datum AS unlocked_rechtensituatie_datum,
         p.latest_transactiedatum,
         p.actualiteit_rechtensituatie,
-        true AS is_followed,
-        fp.has_unread_mutation,
-        fp.created_at AS followed_at
-      FROM followed_parcels fp
-      JOIN parcels p ON p.id = fp.parcel_id
+        (fp.id IS NOT NULL) AS is_followed,
+        COALESCE(fp.has_unread_mutation, false) AS has_unread_mutation,
+        COALESCE(fp.created_at, unlocked.unlocked_at) AS followed_at
+      FROM parcels p
+      LEFT JOIN followed_parcels fp
+        ON fp.parcel_id = p.id AND fp.user_id = ${userId}::uuid
       LEFT JOIN LATERAL (
-        SELECT pph.koopsom, pph.transactiedatum, pph.rechtensituatie_datum
+        SELECT pph.koopsom, pph.transactiedatum, pph.rechtensituatie_datum, upu.unlocked_at
         FROM user_parcel_unlocks upu
         JOIN parcel_price_history pph ON pph.id = upu.price_history_id
         WHERE upu.user_id = ${userId}::uuid
@@ -629,8 +649,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
         ORDER BY pph.rechtensituatie_datum DESC
         LIMIT 1
       ) unlocked ON true
-      WHERE fp.user_id = ${userId}::uuid
-      ORDER BY fp.has_unread_mutation DESC, fp.created_at DESC
+      WHERE fp.id IS NOT NULL OR unlocked.koopsom IS NOT NULL
+      ORDER BY COALESCE(fp.has_unread_mutation, false) DESC, COALESCE(fp.created_at, unlocked.unlocked_at) DESC
     `;
 
     return rows.map(mapRawRowToItem);
@@ -1577,8 +1597,17 @@ class InMemoryDemoRepository implements PortfolioRepository {
     const user = this.getOrCreateUser(userId);
     const maxAllowed = TIER_LIMITS[user.subscriptionTier].maxFollowedParcels;
 
-    const netNew = parcels.filter(
-      (p) => !user.followed.has(p.kadastraleAanduiding.trim())
+    const deduped = new Map<string, FollowParcelInput>();
+    for (const p of parcels) {
+      const code = p.kadastraleAanduiding.trim().toUpperCase();
+      if (code && !deduped.has(code)) {
+        deduped.set(code, { ...p, kadastraleAanduiding: code });
+      }
+    }
+    const items = Array.from(deduped.values());
+
+    const netNew = items.filter(
+      (p) => !user.followed.has(p.kadastraleAanduiding)
     ).length;
 
     if (user.followed.size + netNew > maxAllowed) {
@@ -1589,80 +1618,79 @@ class InMemoryDemoRepository implements PortfolioRepository {
       );
     }
 
-    const codes = parcels.map((p) => p.kadastraleAanduiding.trim()).filter(Boolean);
-    const existingSharedMap = await this.getSharedParcelsByCodes(codes);
-    const enrichedMap = await enrichParcelsDatabaseFirst(
-      parcels.map((input) => ({
-        kadastraleAanduiding: input.kadastraleAanduiding.trim(),
-        bagAdres: input.bagAdres,
-        postcode: input.postcode,
-        huisnummer: input.huisnummer,
-        bagVerblijfsobjectId: input.bagVerblijfsobjectId,
-        centroidLngLat:
-          input.centroidLngLat ??
-          webMercatorToLngLat(
-            input.centroidMercator.x,
-            input.centroidMercator.y
-          ),
-        perceelOppervlakteM2: input.perceelOppervlakteM2,
-        woonOppervlakteM2: input.woonOppervlakteM2,
-      })),
-      existingSharedMap,
-      { includeTransactionPing: true }
-    );
-
-    await this.upsertSharedParcelEnrichment(
-      parcels
-        .map((input) => {
-          const enriched = enrichedMap.get(
-            input.kadastraleAanduiding.trim().toUpperCase()
-          );
-          if (!enriched) return null;
-          return { ...enriched, centroidMercator: input.centroidMercator };
-        })
-        .filter((x): x is EnrichedParcelData & { centroidMercator: { x: number; y: number } } => Boolean(x))
-    );
-
+    const nowIso = new Date().toISOString();
     const out: PortfolioParcelItem[] = [];
-    for (const input of parcels) {
-      const code = input.kadastraleAanduiding.trim();
-      if (!code) continue;
+    for (const input of items) {
+      const code = input.kadastraleAanduiding;
       let record = store.parcelsByCode.get(code);
+      const hasClientEnrichment = Boolean(
+        input.energielabel || input.omschrijving || input.bouwjaar != null
+      );
+
       if (!record) {
-        const enriched = enrichedMap.get(code.toUpperCase());
+        const summary =
+          input.omschrijving ??
+          buildParcelSummaryText({
+            kadastraleAanduiding: code,
+            bagAdres: input.bagAdres ?? null,
+            woningtype: input.woningtype ?? null,
+            gebruiksdoel: input.gebruiksdoel ?? null,
+            bouwjaar: input.bouwjaar ?? null,
+            woonOppervlakteM2: input.woonOppervlakteM2 ?? null,
+            perceelOppervlakteM2: input.perceelOppervlakteM2 ?? null,
+            energielabel: input.energielabel ?? null,
+            energielabelGeldigTot: input.energielabelGeldigTot ?? null,
+            latestTransactiedatum: input.latestTransactiedatum ?? null,
+          });
         record = {
           id: crypto.randomUUID(),
           kadastraleAanduiding: code,
-          bagAdres: enriched?.bagAdres ?? input.bagAdres ?? null,
-          postcode: enriched?.postcode ?? input.postcode ?? null,
-          huisnummer: enriched?.huisnummer ?? input.huisnummer ?? null,
-          bagVerblijfsobjectId:
-            enriched?.bagVerblijfsobjectId ?? input.bagVerblijfsobjectId ?? null,
-          perceelOppervlakteM2:
-            enriched?.perceelOppervlakteM2 ?? input.perceelOppervlakteM2 ?? null,
-          woonOppervlakteM2:
-            enriched?.woonOppervlakteM2 ?? input.woonOppervlakteM2 ?? null,
-          bouwjaar: enriched?.bouwjaar ?? null,
-          gebruiksdoel: enriched?.gebruiksdoel ?? null,
-          woningtype: enriched?.woningtype ?? null,
-          energielabel: enriched?.energielabel ?? null,
-          energielabelGeldigTot: enriched?.energielabelGeldigTot ?? null,
-          omschrijving: enriched?.omschrijving ?? null,
-          enrichedAt: enriched?.enrichedAt ?? null,
-          lastCheckedAt: enriched?.lastCheckedAt ?? null,
+          bagAdres: input.bagAdres ?? null,
+          postcode: input.postcode ?? null,
+          huisnummer: input.huisnummer ?? null,
+          bagVerblijfsobjectId: input.bagVerblijfsobjectId ?? null,
+          perceelOppervlakteM2: input.perceelOppervlakteM2 ?? null,
+          woonOppervlakteM2: input.woonOppervlakteM2 ?? null,
+          bouwjaar: input.bouwjaar ?? null,
+          gebruiksdoel: input.gebruiksdoel ?? null,
+          woningtype: input.woningtype ?? null,
+          energielabel: input.energielabel ?? null,
+          energielabelGeldigTot: input.energielabelGeldigTot ?? null,
+          omschrijving: summary,
+          enrichedAt: hasClientEnrichment ? nowIso : null,
+          lastCheckedAt: input.latestTransactiedatum ? nowIso : null,
           centroidMercator: input.centroidMercator,
           latestKoopsomCents: null,
-          latestTransactiedatum: enriched?.latestTransactiedatum ?? null,
+          latestTransactiedatum: input.latestTransactiedatum ?? null,
           latestRechtensituatieDatum: null,
           actualiteitRechtensituatie: null,
         };
         store.parcelsByCode.set(code, record);
+      } else {
+        record.bagAdres = input.bagAdres ?? record.bagAdres;
+        record.postcode = input.postcode ?? record.postcode;
+        record.huisnummer = input.huisnummer ?? record.huisnummer;
+        record.bagVerblijfsobjectId =
+          input.bagVerblijfsobjectId ?? record.bagVerblijfsobjectId;
+        record.perceelOppervlakteM2 =
+          input.perceelOppervlakteM2 ?? record.perceelOppervlakteM2;
+        record.woonOppervlakteM2 =
+          input.woonOppervlakteM2 ?? record.woonOppervlakteM2;
+        record.bouwjaar = input.bouwjaar ?? record.bouwjaar;
+        record.gebruiksdoel = input.gebruiksdoel ?? record.gebruiksdoel;
+        record.woningtype = input.woningtype ?? record.woningtype;
+        record.energielabel = input.energielabel ?? record.energielabel;
+        record.energielabelGeldigTot =
+          input.energielabelGeldigTot ?? record.energielabelGeldigTot;
+        record.omschrijving = input.omschrijving ?? record.omschrijving;
+        record.latestTransactiedatum =
+          input.latestTransactiedatum ?? record.latestTransactiedatum;
       }
 
       if (!user.followed.has(code)) {
         user.followed.set(code, {
           hasUnreadMutation: false,
-          followedAt: new Date().toISOString(),
+          followedAt: nowIso,
         });
       }
       out.push(this.toItem(user, record));
@@ -1677,8 +1705,9 @@ class InMemoryDemoRepository implements PortfolioRepository {
   ): Promise<{ removedCount: number; account: UserAccountSummary }> {
     const user = this.getOrCreateUser(userId);
     let removedCount = 0;
-    for (const code of kadastraleAanduidingen) {
-      if (user.followed.delete(code)) removedCount++;
+    for (const raw of kadastraleAanduidingen) {
+      const code = raw.trim().toUpperCase();
+      if (code && user.followed.delete(code)) removedCount++;
     }
     return { removedCount, account: await this.getAccountSummary(userId) };
   }
@@ -2014,7 +2043,8 @@ let lastDbStatus:
   | "postgis_ready"
   | "missing_tables_or_postgis"
   | "unreachable" = "unconfigured";
-const DB_HEALTH_TTL_MS = 30_000;
+const DB_HEALTH_READY_TTL_MS = 5 * 60_000;
+const DB_HEALTH_RETRY_TTL_MS = 30_000;
 
 export async function checkDatabaseHealth(force = false): Promise<{
   status: "unconfigured" | "postgis_ready" | "missing_tables_or_postgis" | "unreachable";
@@ -2027,7 +2057,11 @@ export async function checkDatabaseHealth(force = false): Promise<{
   }
 
   const now = Date.now();
-  if (!force && now - dbHealthCheckedAt < DB_HEALTH_TTL_MS && dbHealthCheckedAt > 0) {
+  const ttl =
+    lastDbStatus === "postgis_ready"
+      ? DB_HEALTH_READY_TTL_MS
+      : DB_HEALTH_RETRY_TTL_MS;
+  if (!force && now - dbHealthCheckedAt < ttl && dbHealthCheckedAt > 0) {
     return { status: lastDbStatus, postgisVersion: null };
   }
 
@@ -2062,4 +2096,57 @@ export async function checkDatabaseHealth(force = false): Promise<{
 export async function getPortfolioRepository(): Promise<PortfolioRepository> {
   const health = await checkDatabaseHealth(false);
   return health.status === "postgis_ready" ? prismaRepo : demoRepo;
+}
+
+/**
+ * Verrijkt ontbrekende perceelkenmerken (PDOK BRK/BAG + RVO EP-Online + Altum ping)
+ * geruisloos op de achtergrond via Next.js `after()` en slaat ze centraal op in `parcels`,
+ * zodat de Follow-actie zelf binnen ~15ms voltooid is.
+ */
+export async function enrichFollowedParcelsInBackground(
+  items: FollowParcelInput[]
+): Promise<void> {
+  if (items.length === 0) return;
+  try {
+    const repo = await getPortfolioRepository();
+    const codes = items.map((i) => i.kadastraleAanduiding.trim().toUpperCase());
+    const existingSharedMap = await repo.getSharedParcelsByCodes(codes);
+
+    const enrichedMap = await enrichParcelsDatabaseFirst(
+      items.map((item) => ({
+        kadastraleAanduiding: item.kadastraleAanduiding,
+        bagAdres: item.bagAdres,
+        postcode: item.postcode,
+        huisnummer: item.huisnummer,
+        bagVerblijfsobjectId: item.bagVerblijfsobjectId,
+        centroidLngLat:
+          item.centroidLngLat ??
+          webMercatorToLngLat(item.centroidMercator.x, item.centroidMercator.y),
+        perceelOppervlakteM2: item.perceelOppervlakteM2,
+        woonOppervlakteM2: item.woonOppervlakteM2,
+      })),
+      existingSharedMap,
+      { includeTransactionPing: true }
+    );
+
+    const mercatorByCode = new Map(
+      items.map((i) => [
+        i.kadastraleAanduiding.trim().toUpperCase(),
+        i.centroidMercator,
+      ])
+    );
+
+    const toPersist = Array.from(enrichedMap.values())
+      .filter((r) => !r.fromDatabaseCache)
+      .map((r) => ({
+        ...r,
+        centroidMercator: mercatorByCode.get(r.kadastraleAanduiding) ?? null,
+      }));
+
+    if (toPersist.length > 0) {
+      await repo.upsertSharedParcelEnrichment(toPersist);
+    }
+  } catch {
+    // Achtergrondverrijking mag nooit de hoofdactie blokkeren of laten falen
+  }
 }

@@ -85,6 +85,13 @@ export interface FollowParcelInput {
   bagVerblijfsobjectId?: string | null;
   perceelOppervlakteM2?: number | null;
   woonOppervlakteM2?: number | null;
+  bouwjaar?: number | null;
+  gebruiksdoel?: string | null;
+  woningtype?: string | null;
+  energielabel?: string | null;
+  energielabelGeldigTot?: string | null;
+  omschrijving?: string | null;
+  latestTransactiedatum?: string | null;
   centroidMercator: { x: number; y: number };
   centroidLngLat?: [number, number];
 }

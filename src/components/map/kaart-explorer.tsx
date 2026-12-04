@@ -505,7 +505,9 @@ export function KaartExplorer() {
   const followedIds = React.useMemo(() => {
     const set = new Set<string>();
     for (const p of portfolioData?.parcels ?? []) {
-      if (p.isFollowed) set.add(p.kadastraleAanduiding);
+      if (p.isFollowed) {
+        set.add(p.kadastraleAanduiding.trim().toUpperCase());
+      }
     }
     return set;
   }, [portfolioData?.parcels]);
@@ -995,17 +997,36 @@ export function KaartExplorer() {
     mapRef.current?.flyTo(parcel.centroidLngLat, 18.2);
   }, []);
 
+  const toFollowInput = React.useCallback((p: SelectedParcel) => ({
+    kadastraleAanduiding: p.kadastraleAanduiding.trim().toUpperCase(),
+    bagAdres: p.bagAdres ?? null,
+    postcode: p.postcode ?? null,
+    huisnummer: p.huisnummer ?? null,
+    bagVerblijfsobjectId: p.adresseerbaarobjectId ?? null,
+    perceelOppervlakteM2: p.oppervlakte ?? null,
+    woonOppervlakteM2: p.woonOppervlakteM2 ?? null,
+    bouwjaar: p.bouwjaar ?? null,
+    gebruiksdoel: p.gebruiksdoel ?? null,
+    woningtype: p.woningtype ?? null,
+    energielabel: p.energielabel ?? null,
+    energielabelGeldigTot: p.energielabelGeldigTot ?? null,
+    omschrijving: p.omschrijving ?? null,
+    latestTransactiedatum: p.latestTransactiedatum ?? null,
+    centroidMercator: p.centroidMercator,
+    centroidLngLat: p.centroidLngLat,
+  }), []);
+
   const handleToggleFollowAll = React.useCallback(() => {
     if (selectedParcels.length === 0) return;
     showFeedback(null);
     const allFollowed = selectedParcels.every((p) =>
-      followedIds.has(p.kadastraleAanduiding)
+      followedIds.has(p.kadastraleAanduiding.trim().toUpperCase())
     );
 
     if (allFollowed) {
       const snapshot = [...selectedParcels];
       unfollowMutation.mutate(
-        snapshot.map((p) => p.kadastraleAanduiding),
+        snapshot.map((p) => p.kadastraleAanduiding.trim().toUpperCase()),
         {
           onSuccess: (res) => {
             showFeedback({
@@ -1014,18 +1035,7 @@ export function KaartExplorer() {
               actionLabel: "Ongedaan maken",
               onAction: () => {
                 showFeedback(null);
-                followMutation.mutate(
-                  snapshot.map((p) => ({
-                    kadastraleAanduiding: p.kadastraleAanduiding,
-                    bagAdres: p.bagAdres ?? null,
-                    postcode: p.postcode ?? null,
-                    huisnummer: p.huisnummer ?? null,
-                    perceelOppervlakteM2: p.oppervlakte ?? null,
-                    woonOppervlakteM2: p.woonOppervlakteM2 ?? null,
-                    centroidMercator: p.centroidMercator,
-                    centroidLngLat: p.centroidLngLat,
-                  }))
-                );
+                followMutation.mutate(snapshot.map(toFollowInput));
               },
             });
           },
@@ -1035,37 +1045,33 @@ export function KaartExplorer() {
         }
       );
     } else {
-      followMutation.mutate(
-        selectedParcels.map((p) => ({
-          kadastraleAanduiding: p.kadastraleAanduiding,
-          bagAdres: p.bagAdres ?? null,
-          postcode: p.postcode ?? null,
-          huisnummer: p.huisnummer ?? null,
-          perceelOppervlakteM2: p.oppervlakte ?? null,
-          woonOppervlakteM2: p.woonOppervlakteM2 ?? null,
-          centroidMercator: p.centroidMercator,
-          centroidLngLat: p.centroidLngLat,
-        })),
-        {
-          onSuccess: () => {
-            showFeedback({
-              type: "success",
-              message: `${selectedParcels.length} perceel/percelen opgeslagen in Mijn Omgeving.`,
-            });
-          },
-          onError: (err) => {
-            showFeedback({ type: "error", message: err.message });
-          },
-        }
-      );
+      followMutation.mutate(selectedParcels.map(toFollowInput), {
+        onSuccess: () => {
+          showFeedback({
+            type: "success",
+            message: `${selectedParcels.length} perceel/percelen opgeslagen in Mijn Omgeving.`,
+          });
+        },
+        onError: (err) => {
+          showFeedback({ type: "error", message: err.message });
+        },
+      });
     }
-  }, [selectedParcels, followedIds, followMutation, unfollowMutation, showFeedback]);
+  }, [
+    selectedParcels,
+    followedIds,
+    followMutation,
+    unfollowMutation,
+    showFeedback,
+    toFollowInput,
+  ]);
 
   const handleToggleFollowSingle = React.useCallback(
     (parcel: SelectedParcel) => {
       showFeedback(null);
-      if (followedIds.has(parcel.kadastraleAanduiding)) {
-        unfollowMutation.mutate([parcel.kadastraleAanduiding], {
+      const normalizedCode = parcel.kadastraleAanduiding.trim().toUpperCase();
+      if (followedIds.has(normalizedCode)) {
+        unfollowMutation.mutate([normalizedCode], {
           onSuccess: () => {
             showFeedback({
               type: "success",
@@ -1073,18 +1079,7 @@ export function KaartExplorer() {
               actionLabel: "Ongedaan maken",
               onAction: () => {
                 showFeedback(null);
-                followMutation.mutate([
-                  {
-                    kadastraleAanduiding: parcel.kadastraleAanduiding,
-                    bagAdres: parcel.bagAdres ?? null,
-                    postcode: parcel.postcode ?? null,
-                    huisnummer: parcel.huisnummer ?? null,
-                    perceelOppervlakteM2: parcel.oppervlakte ?? null,
-                    woonOppervlakteM2: parcel.woonOppervlakteM2 ?? null,
-                    centroidMercator: parcel.centroidMercator,
-                    centroidLngLat: parcel.centroidLngLat,
-                  },
-                ]);
+                followMutation.mutate([toFollowInput(parcel)]);
               },
             });
           },
@@ -1092,28 +1087,13 @@ export function KaartExplorer() {
             showFeedback({ type: "error", message: err.message }),
         });
       } else {
-        followMutation.mutate(
-          [
-            {
-              kadastraleAanduiding: parcel.kadastraleAanduiding,
-              bagAdres: parcel.bagAdres ?? null,
-              postcode: parcel.postcode ?? null,
-              huisnummer: parcel.huisnummer ?? null,
-              bagVerblijfsobjectId: parcel.adresseerbaarobjectId ?? null,
-              perceelOppervlakteM2: parcel.oppervlakte ?? null,
-              woonOppervlakteM2: parcel.woonOppervlakteM2 ?? null,
-              centroidMercator: parcel.centroidMercator,
-              centroidLngLat: parcel.centroidLngLat,
-            },
-          ],
-          {
-            onError: (err) =>
-              showFeedback({ type: "error", message: err.message }),
-          }
-        );
+        followMutation.mutate([toFollowInput(parcel)], {
+          onError: (err) =>
+            showFeedback({ type: "error", message: err.message }),
+        });
       }
     },
-    [followedIds, followMutation, unfollowMutation, showFeedback]
+    [followedIds, followMutation, unfollowMutation, showFeedback, toFollowInput]
   );
 
   const handleBulkUnlockSelected = React.useCallback(() => {

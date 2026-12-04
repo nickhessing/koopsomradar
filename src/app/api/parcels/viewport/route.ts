@@ -73,12 +73,15 @@ export async function GET(request: NextRequest) {
     const parcels = await repo.getViewportParcels(userId, bbox);
     const queryMs = Math.round((performance.now() - t0) * 10) / 10;
 
-    return NextResponse.json({
-      parcels,
-      count: parcels.length,
-      bbox3857: bbox,
-      queryMs,
-    });
+    return NextResponse.json(
+      {
+        parcels,
+        count: parcels.length,
+        bbox3857: bbox,
+        queryMs,
+      },
+      { headers: { "Cache-Control": "no-store, max-age=0" } }
+    );
   } catch (err) {
     if (err instanceof AppError) {
       return NextResponse.json(

@@ -633,68 +633,115 @@ export function buildMutationPulseFilter(
   return ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", mutationIds]];
 }
 
+const basemapStyleCache = new Map<BasemapMode, StyleSpecification>();
+const basemapStyleInflight = new Map<BasemapMode, Promise<StyleSpecification>>();
+
+function cloneStyleSpec(style: StyleSpecification): StyleSpecification {
+  if (typeof structuredClone === "function") {
+    return structuredClone(style);
+  }
+  return JSON.parse(JSON.stringify(style)) as StyleSpecification;
+}
+
 /**
  * Haalt het officiële PDOK BRT / Luchtfoto style JSON op en schoont ongeldige
  * PDOK-properties op zodat MapLibre v6 deze foutloos rendert.
+ * Gecachet in browsergeheugen zodat wisselen tussen `/` en `/dashboard` 0ms duurt.
  */
 export async function loadBasemapStyle(
   mode: BasemapMode,
   signal?: AbortSignal
 ): Promise<StyleSpecification> {
-  const styleUrl =
-    mode === "luchtfoto"
-      ? PDOK_ENDPOINTS.BRT_LUCHTFOTO_LABELS_STYLE
-      : PDOK_ENDPOINTS.BRT_STANDARD_STYLE;
-
-  const response = await fetch(styleUrl, { signal });
-  if (!response.ok) {
-    throw new Error(`Kon PDOK kaartstijl niet laden (${response.status})`);
+  const cached = basemapStyleCache.get(mode);
+  if (cached) {
+    return cloneStyleSpec(cached);
   }
 
-  const style = (await response.json()) as StyleSpecification;
+  let pending = basemapStyleInflight.get(mode);
+  if (!pending) {
+    const styleUrl =
+      mode === "luchtfoto"
+        ? PDOK_ENDPOINTS.BRT_LUCHTFOTO_LABELS_STYLE
+        : PDOK_ENDPOINTS.BRT_STANDARD_STYLE;
 
-  if (mode === "luchtfoto") {
-    const cleanLabelLayers = (style.layers ?? [])
-      .filter((layer) => layer.type === "symbol")
-      .map((layer) => {
-        if (!("paint" in layer) || !layer.paint) return layer;
-        const sanitizedPaint = { ...(layer.paint as Record<string, unknown>) };
-        delete sanitizedPaint["fill-opacity"];
-        delete sanitizedPaint["fill-color"];
-        delete sanitizedPaint["fill-outline-color"];
-        return {
-          ...layer,
-          paint: sanitizedPaint,
-        } as typeof layer;
-      });
+    pending = (async () => {
+      const response = await fetch(styleUrl);
+      if (!response.ok) {
+        throw new Error(`Kon PDOK kaartstijl niet laden (${response.status})`);
+      }
 
-    style.sources = {
-      ...style.sources,
-      [LUCHTFOTO_SOURCE_ID]: {
-        type: "raster",
-        tiles: [PDOK_ENDPOINTS.LUCHTFOTO_WMTS_TILES],
-        tileSize: 256,
-        minzoom: 6,
-        maxzoom: 19,
-        attribution: "Kaartgegevens: © Kadaster (CC-BY) | BAG",
-      },
-    };
+      const style = (await response.json()) as StyleSpecification;
 
-    style.layers = [
-      {
-        id: "pdok-luchtfoto-raster",
-        type: "raster",
-        source: LUCHTFOTO_SOURCE_ID,
-        paint: {
-          "raster-saturation": -0.05,
-          "raster-contrast": 0.04,
-        },
-      },
-      ...cleanLabelLayers,
-    ];
+      if (mode === "luchtfoto") {
+        const cleanLabelLayers = (style.layers ?? [])
+          .filter((layer) => layer.type === "symbol")
+          .map((layer) => {
+            if (!("paint" in layer) || !layer.paint) return layer;
+            const sanitizedPaint = {
+              ...(layer.paint as Record<string, unknown>),
+            };
+            delete sanitizedPaint["fill-opacity"];
+            delete sanitizedPaint["fill-color"];
+            delete sanitizedPaint["fill-outline-color"];
+            return {
+              ...layer,
+              paint: sanitizedPaint,
+            } as typeof layer;
+          });
+
+        style.sources = {
+          ...style.sources,
+          [LUCHTFOTO_SOURCE_ID]: {
+            type: "raster",
+            tiles: [PDOK_ENDPOINTS.LUCHTFOTO_WMTS_TILES],
+            tileSize: 256,
+            minzoom: 6,
+            maxzoom: 19,
+            attribution: "Kaartgegevens: © Kadaster (CC-BY) | BAG",
+          },
+        };
+
+        style.layers = [
+          {
+            id: "pdok-luchtfoto-raster",
+            type: "raster",
+            source: LUCHTFOTO_SOURCE_ID,
+            paint: {
+              "raster-saturation": -0.05,
+              "raster-contrast": 0.04,
+            },
+          },
+          ...cleanLabelLayers,
+        ];
+      }
+
+      basemapStyleCache.set(mode, style);
+      return style;
+    })().finally(() => {
+      basemapStyleInflight.delete(mode);
+    });
+
+    basemapStyleInflight.set(mode, pending);
   }
 
-  return style;
+  const resolved = await pending;
+  if (signal?.aborted) {
+    const abortErr = new Error("Aborted");
+    abortErr.name = "AbortError";
+    throw abortErr;
+  }
+  return cloneStyleSpec(resolved);
+}
+
+/**
+ * Warmt de PDOK basemap-stijl geruisloos voor op de achtergrond.
+ */
+export function prefetchBasemapStyle(mode: BasemapMode): void {
+  if (typeof window === "undefined") return;
+  if (basemapStyleCache.has(mode) || basemapStyleInflight.has(mode)) return;
+  void loadBasemapStyle(mode).catch(() => {
+    // Geruisloos negeren bij prefetch
+  });
 }
 
 /**

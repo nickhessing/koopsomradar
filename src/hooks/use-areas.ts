@@ -59,15 +59,66 @@ export async function fetchAreaLookup(
   return data.area ?? null;
 }
 
+const AREAS_SNAPSHOT_KEY = "koopsomradar:areas_snapshot:v1";
+
+function readAreasSnapshot(): { areas: FollowedAreaItem[] } | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    const raw = window.localStorage.getItem(AREAS_SNAPSHOT_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as { areas?: FollowedAreaItem[] };
+    return Array.isArray(parsed.areas) ? { areas: parsed.areas } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeAreasSnapshot(data: { areas: FollowedAreaItem[] }): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(AREAS_SNAPSHOT_KEY, JSON.stringify(data));
+  } catch {
+    // Negeer opslagfouten
+  }
+}
+
+async function fetchFollowedAreas(
+  signal?: AbortSignal
+): Promise<{ areas: FollowedAreaItem[] }> {
+  const res = await fetch("/api/areas/follow", { signal, cache: "no-store" });
+  if (!res.ok) throw new Error("Kon gevolgde gebieden niet laden");
+  const data = (await res.json()) as { areas: FollowedAreaItem[] };
+  writeAreasSnapshot(data);
+  return data;
+}
+
+export function hydrateAreasCacheFromSnapshot(
+  queryClient: ReturnType<typeof useQueryClient>
+): void {
+  const snapshot = readAreasSnapshot();
+  if (!snapshot) return;
+  if (!queryClient.getQueryData(AREA_QUERY_KEYS.followed)) {
+    queryClient.setQueryData(AREA_QUERY_KEYS.followed, snapshot, {
+      updatedAt: 0,
+    });
+  }
+}
+
+export function prefetchFollowedAreas(
+  queryClient: ReturnType<typeof useQueryClient>
+): void {
+  void queryClient.prefetchQuery({
+    queryKey: AREA_QUERY_KEYS.followed,
+    queryFn: ({ signal }) => fetchFollowedAreas(signal),
+    staleTime: 30_000,
+  });
+}
+
 export function useFollowedAreasQuery() {
   return useQuery<{ areas: FollowedAreaItem[] }>({
     queryKey: AREA_QUERY_KEYS.followed,
-    queryFn: async () => {
-      const res = await fetch("/api/areas/follow");
-      if (!res.ok) throw new Error("Kon gevolgde gebieden niet laden");
-      return res.json();
-    },
-    staleTime: 20_000,
+    queryFn: ({ signal }) => fetchFollowedAreas(signal),
+    staleTime: 30_000,
   });
 }
 
@@ -206,9 +257,9 @@ export function useFollowAreaMutation() {
       }
     },
     onSuccess: (data) => {
-      queryClient.setQueryData(AREA_QUERY_KEYS.followed, {
-        areas: data.areas,
-      });
+      const next = { areas: data.areas };
+      queryClient.setQueryData(AREA_QUERY_KEYS.followed, next);
+      writeAreasSnapshot(next);
     },
   });
 }
@@ -257,9 +308,9 @@ export function useUnfollowAreaMutation() {
       }
     },
     onSuccess: (data) => {
-      queryClient.setQueryData(AREA_QUERY_KEYS.followed, {
-        areas: data.areas,
-      });
+      const next = { areas: data.areas };
+      queryClient.setQueryData(AREA_QUERY_KEYS.followed, next);
+      writeAreasSnapshot(next);
     },
   });
 }

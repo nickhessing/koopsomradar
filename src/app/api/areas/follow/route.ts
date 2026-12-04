@@ -42,7 +42,10 @@ const unfollowAreaSchema = z.object({
 export async function GET() {
   const userId = await getCurrentUserId();
   const areas = await listFollowedAreas(userId);
-  return NextResponse.json({ areas });
+  return NextResponse.json(
+    { areas },
+    { headers: { "Cache-Control": "no-store, max-age=0" } }
+  );
 }
 
 export async function POST(request: NextRequest) {

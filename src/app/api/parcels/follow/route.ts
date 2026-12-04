@@ -1,7 +1,11 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getCurrentUserId } from "@/lib/auth/session";
-import { AppError, getPortfolioRepository } from "@/lib/data/repository";
+import {
+  AppError,
+  enrichFollowedParcelsInBackground,
+  getPortfolioRepository,
+} from "@/lib/data/repository";
 import { lngLatToWebMercator } from "@/lib/utils";
 
 const FollowItemSchema = z.object({
@@ -12,6 +16,13 @@ const FollowItemSchema = z.object({
   bagVerblijfsobjectId: z.string().max(64).nullable().optional(),
   perceelOppervlakteM2: z.number().finite().positive().nullable().optional(),
   woonOppervlakteM2: z.number().finite().positive().nullable().optional(),
+  bouwjaar: z.number().int().min(1000).max(2100).nullable().optional(),
+  gebruiksdoel: z.string().max(120).nullable().optional(),
+  woningtype: z.string().max(120).nullable().optional(),
+  energielabel: z.string().max(16).nullable().optional(),
+  energielabelGeldigTot: z.string().max(32).nullable().optional(),
+  omschrijving: z.string().max(1000).nullable().optional(),
+  latestTransactiedatum: z.string().max(32).nullable().optional(),
   centroidMercator: z
     .object({
       x: z.number().finite(),
@@ -42,13 +53,20 @@ export async function POST(request: NextRequest) {
 
     const defaultMercator = lngLatToWebMercator(4.8937, 52.3733);
     const normalized = parsed.data.parcels.map((p) => ({
-      kadastraleAanduiding: p.kadastraleAanduiding,
+      kadastraleAanduiding: p.kadastraleAanduiding.trim().toUpperCase(),
       bagAdres: p.bagAdres ?? null,
       postcode: p.postcode ?? null,
       huisnummer: p.huisnummer ?? null,
       bagVerblijfsobjectId: p.bagVerblijfsobjectId ?? null,
       perceelOppervlakteM2: p.perceelOppervlakteM2 ?? null,
       woonOppervlakteM2: p.woonOppervlakteM2 ?? null,
+      bouwjaar: p.bouwjaar ?? null,
+      gebruiksdoel: p.gebruiksdoel ?? null,
+      woningtype: p.woningtype ?? null,
+      energielabel: p.energielabel ?? null,
+      energielabelGeldigTot: p.energielabelGeldigTot ?? null,
+      omschrijving: p.omschrijving ?? null,
+      latestTransactiedatum: p.latestTransactiedatum ?? null,
       centroidMercator:
         p.centroidMercator ??
         (p.centroidLngLat
@@ -61,7 +79,15 @@ export async function POST(request: NextRequest) {
     const repo = await getPortfolioRepository();
     const result = await repo.followParcels(userId, normalized);
 
-    return NextResponse.json(result, { status: 200 });
+    // Voer ontbrekende PDOK/EP-Online/Altum-verrijking niet-blokkerend op de achtergrond uit
+    after(async () => {
+      await enrichFollowedParcelsInBackground(normalized);
+    });
+
+    return NextResponse.json(result, {
+      status: 200,
+      headers: { "Cache-Control": "no-store, max-age=0" },
+    });
   } catch (err) {
     if (err instanceof AppError) {
       return NextResponse.json(
@@ -94,7 +120,10 @@ export async function DELETE(request: NextRequest) {
       parsed.data.kadastraleAanduidingen
     );
 
-    return NextResponse.json(result, { status: 200 });
+    return NextResponse.json(result, {
+      status: 200,
+      headers: { "Cache-Control": "no-store, max-age=0" },
+    });
   } catch (err) {
     if (err instanceof AppError) {
       return NextResponse.json(

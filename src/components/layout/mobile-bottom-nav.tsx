@@ -1,9 +1,16 @@
 "use client";
 
+import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import { Bell, Coins, Layers, Map as MapIcon } from "lucide-react";
-import { useAccountQuery } from "@/hooks/use-portfolio";
+import {
+  prefetchPortfolioData,
+  useAccountQuery,
+} from "@/hooks/use-portfolio";
+import { prefetchFollowedAreas } from "@/hooks/use-areas";
+import { prefetchBasemapStyle } from "@/lib/pdok/map-config";
 import { cn } from "@/lib/utils";
 
 const MOBILE_TABS = [
@@ -19,8 +26,15 @@ const MOBILE_TABS = [
  */
 export function MobileBottomNav() {
   const pathname = usePathname();
+  const queryClient = useQueryClient();
   const { data: account } = useAccountQuery();
   const unreadCount = account?.unreadMutationsCount ?? 0;
+
+  const warmSharedResources = React.useCallback(() => {
+    prefetchPortfolioData(queryClient);
+    prefetchFollowedAreas(queryClient);
+    prefetchBasemapStyle("brt");
+  }, [queryClient]);
 
   return (
     <nav
@@ -35,11 +49,14 @@ export function MobileBottomNav() {
                 pathname === "/dashboard/facturen" ||
                 pathname === "/dashboard/instellingen"
               : pathname === href;
+          const shouldWarm = href === "/" || href === "/dashboard";
 
           return (
             <Link
               key={href}
               href={href}
+              onTouchStart={shouldWarm ? warmSharedResources : undefined}
+              onFocus={shouldWarm ? warmSharedResources : undefined}
               className={cn(
                 "relative flex flex-col items-center justify-center gap-1 transition-colors active:scale-[0.97]",
                 active ? "text-slate-950" : "text-slate-400"
