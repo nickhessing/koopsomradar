@@ -49,7 +49,7 @@ export async function POST(request: NextRequest) {
       kadastraleAanduiding: string;
       latestTransactiedatum: string | null;
       hasTransaction: boolean;
-      source: "db_cache" | "altum_live" | "altum_cache" | "mock";
+      source: "db_cache" | "altum_live" | "altum_cache" | "mock" | "unconfigured";
     }> = [];
     const needPing: typeof parsed.data.parcels = [];
 

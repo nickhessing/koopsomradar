@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { Redis } from "@upstash/redis";
 import {
   getDirectDatabaseUrl,
@@ -12,17 +12,23 @@ import {
 import { checkDatabaseHealth } from "@/lib/data/repository";
 import { prisma } from "@/lib/prisma";
 import { KadasterService } from "@/lib/kadaster/service";
-import { getAltumMode } from "@/lib/altum/service";
+import { getAltumMode, probeAltumPingLive } from "@/lib/altum/service";
 import { getEpOnlineMode } from "@/lib/ep-online/service";
 
 /**
  * Diagnostisch health-endpoint (`/api/health`) waarmee je op Vercel direct kunt
- * verifiëren of PostGIS, migraties, Altum AI, EP-Online, Upstash Redis/QStash,
+ * verifiëren of PostgreSQL, migraties, Altum AI, EP-Online, Upstash Redis/QStash,
  * Supabase, Mollie en Resend correct zijn gekoppeld.
+ * Optioneel: `/api/health?probe=2241BT-9` test live één Altum ping-antwoord.
  * Geeft nooit geheime waarden terug.
  */
-export async function GET() {
-  const [dbHealth, redisStatus] = await Promise.all([
+export async function GET(request: NextRequest) {
+  const probeParam = request.nextUrl.searchParams.get("probe")?.trim() ?? "";
+  const probeMatch = probeParam.match(
+    /^([1-9]\d{3}\s*[A-Za-z]{2})[-_\s]+(\d+)(?:[-_\s]*(.*))?$/
+  );
+
+  const [dbHealth, redisStatus, altumProbe] = await Promise.all([
     checkDatabaseHealth(true),
     (async () => {
       const cfg = getUpstashRedisConfig();
@@ -42,6 +48,13 @@ export async function GET() {
         return { status: "upstash_error" as const };
       }
     })(),
+    probeMatch
+      ? probeAltumPingLive(
+          probeMatch[1],
+          Number.parseInt(probeMatch[2], 10),
+          probeMatch[3]?.trim() || undefined
+        )
+      : Promise.resolve(undefined),
   ]);
 
   let appliedMigrations: string[] = [];
@@ -87,6 +100,7 @@ export async function GET() {
       redis: redisStatus,
       altum: {
         mode: getAltumMode(),
+        ...(altumProbe ? { probe: altumProbe } : {}),
       },
       epOnline: {
         mode: getEpOnlineMode(),

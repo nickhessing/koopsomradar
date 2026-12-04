@@ -1,4 +1,5 @@
 import pLimit from "p-limit";
+import { getRuntimeDatabaseUrl } from "@/lib/env";
 import { getCachedJson, setCachedJson } from "@/lib/redis";
 
 const ALTUM_BASE_URL =
@@ -18,7 +19,7 @@ export interface AltumPingResult {
   /** Laatste geregistreerde transactiedatum (ISO YYYY-MM-DD) zonder de koopsom op te halen */
   latestTransactiedatum: string | null;
   hasTransaction: boolean;
-  source: "altum_live" | "altum_cache" | "mock";
+  source: "altum_live" | "altum_cache" | "mock" | "unconfigured";
 }
 
 export interface AltumTransactionDetailResult {
@@ -51,11 +52,15 @@ function deterministicHash(input: string): number {
   return Math.abs(hash >>> 0);
 }
 
-export function getAltumMode(): "live" | "mock" {
+export function getAltumMode(): "live" | "mock" | "unconfigured" {
   const explicit = process.env.ALTUM_API_MODE?.toLowerCase();
   if (explicit === "mock") return "mock";
   if (process.env.ALTUM_API_KEY && process.env.ALTUM_API_KEY.trim().length > 0) {
     return "live";
+  }
+  // Op een productie-/database-omgeving nooit nep-transactiedatums verzinnen zonder API-key
+  if (getRuntimeDatabaseUrl()) {
+    return "unconfigured";
   }
   return "mock";
 }
@@ -132,7 +137,7 @@ export function parseDutchAddressForAltum(
 }
 
 /**
- * Deterministische demo-transactiedatum (identiek aan `KadasterService` mock-koopsom).
+ * Deterministische demo-transactiedatum (uitsluitend voor lokale demo zonder database).
  */
 export function generateMockPingResult(
   kadastraleAanduiding: string
@@ -149,24 +154,11 @@ export function generateMockPingResult(
   };
 }
 
-function formatUtcYyyymmdd(date: Date): number {
-  const y = date.getUTCFullYear();
-  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const d = String(date.getUTCDate()).padStart(2, "0");
-  return Number.parseInt(`${y}${m}${d}`, 10);
-}
-
 /**
  * Controleert of een door `/v2/transaction/ping` teruggegeven `date`-veld in werkelijkheid
- * de peildatum (`valuation_date`) of de datum van vandaag echoot in plaats van de echte
- * historische koopdatum van het pand.
+ * de datum van vandaag (standaard `valuation_date`) echoot in plaats van een historische verkoopdatum.
  */
-function isEchoedValuationOrTodayDate(
-  isoDate: string,
-  sentValuationIso: string,
-  nowMs: number = Date.now()
-): boolean {
-  if (isoDate === sentValuationIso) return true;
+function isEchoedTodayDate(isoDate: string, nowMs: number = Date.now()): boolean {
   const ts = Date.parse(`${isoDate}T12:00:00Z`);
   if (Number.isNaN(ts)) return true;
   // Kadaster-leveringen hebben standaard registratievertraging; een ping-datum
@@ -192,6 +184,79 @@ function detectAvailabilityFromOutput(rawOutput: unknown): boolean | null {
   return null;
 }
 
+/**
+ * Veilige live diagnose voor `/api/health?probe=2241BT-9` (bevat nooit secrets).
+ */
+export async function probeAltumPingLive(
+  postcode: string,
+  housenumber: number,
+  houseaddition?: string
+): Promise<{
+  mode: "live" | "mock" | "unconfigured";
+  httpStatus?: number;
+  ok: boolean;
+  output?: string | null;
+  rawDate?: string | number | null;
+  parsedIsoDate?: string | null;
+  rejectedAsTodayEcho?: boolean;
+  error?: string;
+}> {
+  const mode = getAltumMode();
+  const apiKey = process.env.ALTUM_API_KEY?.trim();
+  if (mode !== "live" || !apiKey) {
+    return { mode, ok: false, error: "ALTUM_API_KEY niet actief in live-modus" };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ALTUM_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${ALTUM_BASE_URL}/v2/transaction/ping`, {
+      method: "POST",
+      headers: {
+        "x-api-key": apiKey,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        postcode: postcode.replace(/\s+/g, "").toUpperCase(),
+        housenumber,
+        ...(houseaddition ? { houseaddition } : {}),
+      }),
+      signal: controller.signal,
+      cache: "no-store",
+    });
+
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const rawDate = (data.date ?? data.Date ?? data.transaction_date ?? null) as
+      | string
+      | number
+      | null;
+    const parsedIsoDate = parseAltumDateToIso(rawDate);
+    return {
+      mode,
+      httpStatus: res.status,
+      ok: res.ok,
+      output:
+        typeof (data.output ?? data.Output ?? data.message) === "string"
+          ? String(data.output ?? data.Output ?? data.message)
+          : null,
+      rawDate,
+      parsedIsoDate,
+      rejectedAsTodayEcho: parsedIsoDate
+        ? isEchoedTodayDate(parsedIsoDate)
+        : false,
+    };
+  } catch (err) {
+    return {
+      mode,
+      ok: false,
+      error: (err as Error).message || "Netwerkfout bij Altum ping",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchLiveAltumPing(
   input: AltumAddressInput,
   signal?: AbortSignal
@@ -199,7 +264,12 @@ async function fetchLiveAltumPing(
   const code = input.kadastraleAanduiding.trim().toUpperCase();
   const apiKey = process.env.ALTUM_API_KEY?.trim();
   if (!apiKey) {
-    return generateMockPingResult(code);
+    return {
+      kadastraleAanduiding: code,
+      latestTransactiedatum: null,
+      hasTransaction: false,
+      source: "unconfigured",
+    };
   }
 
   const parsedAddress = parseDutchAddressForAltum(input);
@@ -229,12 +299,6 @@ async function fetchLiveAltumPing(
   }
 
   try {
-    // Stuur een deterministische peildatum (vandaag - 3 dagen) zodat we direct kunnen
-    // herkennen of Altum `/v2/transaction/ping` de `valuation_date` echoot i.p.v. een echte verkoopdatum.
-    const probeDate = new Date(Date.now() - 3 * 86_400_000);
-    const sentValuationInt = formatUtcYyyymmdd(probeDate);
-    const sentValuationIso = probeDate.toISOString().slice(0, 10);
-
     const res = await fetch(`${ALTUM_BASE_URL}/v2/transaction/ping`, {
       method: "POST",
       headers: {
@@ -242,10 +306,7 @@ async function fetchLiveAltumPing(
         "Content-Type": "application/json",
         Accept: "application/json",
       },
-      body: JSON.stringify({
-        ...parsedAddress,
-        valuation_date: sentValuationInt,
-      }),
+      body: JSON.stringify(parsedAddress),
       signal: controller.signal,
       cache: "no-store",
     });
@@ -279,12 +340,10 @@ async function fetchLiveAltumPing(
     const rawPingDate = parseAltumDateToIso(data.date ?? data.Date);
 
     // Vertrouw een expliciet `transaction_date`-veld altijd; filter bij generieke `date`
-    // geëchode peildatums (valuation_date / vandaag) weg zodat niet alle panden hetzelfde jaar tonen.
+    // geëchode peildatums (vandaag) weg zodat niet alle panden vandaag tonen.
     const verifiedTxDate =
       explicitTxDate ??
-      (rawPingDate && !isEchoedValuationOrTodayDate(rawPingDate, sentValuationIso)
-        ? rawPingDate
-        : null);
+      (rawPingDate && !isEchoedTodayDate(rawPingDate) ? rawPingDate : null);
 
     const hasTransaction =
       outputAvailability !== null
@@ -413,12 +472,21 @@ export const AltumTransactionService = {
     const code = input.kadastraleAanduiding.trim().toUpperCase();
     const mode = getAltumMode();
 
+    if (mode === "unconfigured") {
+      return {
+        kadastraleAanduiding: code,
+        latestTransactiedatum: null,
+        hasTransaction: false,
+        source: "unconfigured",
+      };
+    }
+
     const local = localPingCache.get(code);
     if (local && (mode === "mock" || local.source !== "mock")) {
       return local;
     }
 
-    const cacheKey = `cache:altum:ping:v3:${mode}:${code}`;
+    const cacheKey = `cache:altum:ping:v4:${mode}:${code}`;
     const cached = await getCachedJson<AltumPingResult>(cacheKey);
     if (cached) {
       const hit: AltumPingResult = {
