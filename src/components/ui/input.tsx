@@ -53,6 +53,8 @@ export interface SearchInputProps {
   placeholder?: string;
   ariaLabel?: string;
   className?: string;
+  inputRef?: React.Ref<HTMLInputElement>;
+  shortcutHint?: string;
 }
 
 export function SearchInput({
@@ -61,6 +63,8 @@ export function SearchInput({
   placeholder = "Zoeken...",
   ariaLabel,
   className,
+  inputRef,
+  shortcutHint,
 }: SearchInputProps) {
   return (
     <div className={cn("relative", className)}>
@@ -69,14 +73,15 @@ export function SearchInput({
         strokeWidth={1.75}
       />
       <input
+        ref={inputRef}
         type="text"
         value={value}
         aria-label={ariaLabel ?? placeholder}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className="h-10 w-full rounded-xl border border-slate-200/80 bg-slate-50/70 pr-9 pl-9 text-[16px] text-slate-900 placeholder:text-slate-400 transition-colors focus:border-slate-300 focus:bg-white focus:outline-none md:h-9 md:pl-8.5 md:text-xs"
+        className="h-10 w-full rounded-xl border border-slate-200/80 bg-slate-50/70 pr-10 pl-9 text-[16px] text-slate-900 placeholder:text-slate-400 transition-colors focus:border-slate-300 focus:bg-white focus:outline-none md:h-9 md:pl-8.5 md:text-xs"
       />
-      {value && (
+      {value ? (
         <button
           type="button"
           onClick={() => onChange("")}
@@ -85,7 +90,11 @@ export function SearchInput({
         >
           <X className="h-3.5 w-3.5" strokeWidth={1.75} />
         </button>
-      )}
+      ) : shortcutHint ? (
+        <kbd className="pointer-events-none absolute top-1/2 right-2.5 hidden -translate-y-1/2 rounded-md border border-slate-200/80 bg-white px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-400 md:inline-flex">
+          {shortcutHint}
+        </kbd>
+      ) : null}
     </div>
   );
 }

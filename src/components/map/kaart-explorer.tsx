@@ -32,7 +32,25 @@ import {
   useUnfollowParcelsMutation,
 } from "@/hooks/use-portfolio";
 import { cn, lngLatToWebMercator } from "@/lib/utils";
-import { useMapPreferences } from "@/lib/map-preferences";
+import { useMapPreferences, useSelectedParcels } from "@/lib/map-preferences";
+
+interface ActionFeedbackState {
+  type: "success" | "error";
+  message: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    target.isContentEditable
+  );
+}
 
 export function KaartExplorer() {
   const mapRef = React.useRef<CadastralMapHandle>(null);
@@ -41,19 +59,76 @@ export function KaartExplorer() {
     useMapPreferences();
   const [interactionMode, setInteractionMode] =
     React.useState<InteractionMode>("click");
-  const [selectedMap, setSelectedMap] = React.useState<Map<string, SelectedParcel>>(
-    () => new Map()
-  );
+  const { selectedParcels, selectedMap, setSelectedMap } = useSelectedParcels();
   const [activeLookup, setActiveLookup] = React.useState<PdokLookupDoc | null>(
     null
   );
   const [activeArea, setActiveArea] = React.useState<AreaDetails | null>(null);
   const [isNavigatingArea, setIsNavigatingArea] = React.useState(false);
   const [unlockingCode, setUnlockingCode] = React.useState<string | null>(null);
-  const [actionFeedback, setActionFeedback] = React.useState<{
-    type: "success" | "error";
-    message: string;
-  } | null>(null);
+  const [actionFeedback, setActionFeedback] =
+    React.useState<ActionFeedbackState | null>(null);
+
+  const feedbackTimerRef = React.useRef<number | null>(null);
+  const showFeedback = React.useCallback(
+    (next: ActionFeedbackState | null, autoDismissMs = 6000) => {
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+        feedbackTimerRef.current = null;
+      }
+      setActionFeedback(next);
+      if (next && next.type === "success" && autoDismissMs > 0) {
+        feedbackTimerRef.current = window.setTimeout(() => {
+          setActionFeedback(null);
+        }, autoDismissMs);
+      }
+    },
+    []
+  );
+
+  React.useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Desktop power-user sneltoetsen: L = Luchtfoto, B = Blokselectie, 1/2/3 = Kleurschaal, Esc = Sluiten
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableTarget(e.target)) return;
+
+      const key = e.key.toLowerCase();
+      if (key === "l") {
+        e.preventDefault();
+        setBasemapMode((m) => (m === "luchtfoto" ? "brt" : "luchtfoto"));
+      } else if (key === "b") {
+        e.preventDefault();
+        setInteractionMode((m) => (m === "box" ? "click" : "box"));
+      } else if (key === "1") {
+        e.preventDefault();
+        setColorMetric("koopsom");
+      } else if (key === "2") {
+        e.preventDefault();
+        setColorMetric("per_m2_woon");
+      } else if (key === "3") {
+        e.preventDefault();
+        setColorMetric("per_m2_perceel");
+      } else if (e.key === "Escape") {
+        if (interactionMode === "box") {
+          setInteractionMode("click");
+        } else if (activeArea) {
+          setActiveArea(null);
+        } else if (activeLookup) {
+          setActiveLookup(null);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [setBasemapMode, setColorMetric, interactionMode, activeArea, activeLookup]);
 
   const { data: account } = useAccountQuery();
   const { data: portfolioData } = usePortfolioQuery();
@@ -165,7 +240,7 @@ export function KaartExplorer() {
       });
 
     return () => controller.abort();
-  }, [selectedMap]);
+  }, [selectedMap, setSelectedMap]);
 
   const followedAreas = React.useMemo(
     () => followedAreasData?.areas ?? [],
@@ -289,11 +364,6 @@ export function KaartExplorer() {
     return out;
   }, [portfolioData?.parcels]);
 
-  const selectedParcels = React.useMemo(
-    () => Array.from(selectedMap.values()),
-    [selectedMap]
-  );
-
   const selectedIds = React.useMemo(
     () => Array.from(selectedMap.keys()),
     [selectedMap]
@@ -354,9 +424,9 @@ export function KaartExplorer() {
   const handleSelectArea = React.useCallback((area: AreaDetails) => {
     setActiveArea(area);
     setActiveLookup(null);
-    setActionFeedback(null);
+    showFeedback(null);
     mapRef.current?.fitBounds(area.bbox);
-  }, []);
+  }, [showFeedback]);
 
   const handleNavigateToArea = React.useCallback(
     async (level: AreaLevel, code: string) => {
@@ -376,32 +446,37 @@ export function KaartExplorer() {
 
   const handleToggleFollowArea = React.useCallback(
     (area: AreaDetails) => {
-      setActionFeedback(null);
+      showFeedback(null);
       if (followedAreaCodes.has(area.areaCode)) {
         unfollowAreaMutation.mutate(area.areaCode, {
           onSuccess: () => {
-            setActionFeedback({
+            showFeedback({
               type: "success",
               message: `${area.name} niet meer gevolgd.`,
+              actionLabel: "Ongedaan maken",
+              onAction: () => {
+                showFeedback(null);
+                followAreaMutation.mutate(area);
+              },
             });
           },
           onError: (err) =>
-            setActionFeedback({ type: "error", message: err.message }),
+            showFeedback({ type: "error", message: err.message }),
         });
       } else {
         followAreaMutation.mutate(area, {
           onSuccess: () => {
-            setActionFeedback({
+            showFeedback({
               type: "success",
               message: `${area.name} opgeslagen in Mijn Omgeving.`,
             });
           },
           onError: (err) =>
-            setActionFeedback({ type: "error", message: err.message }),
+            showFeedback({ type: "error", message: err.message }),
         });
       }
     },
-    [followedAreaCodes, followAreaMutation, unfollowAreaMutation]
+    [followedAreaCodes, followAreaMutation, unfollowAreaMutation, showFeedback]
   );
 
   const handleFocusAreaParcel = React.useCallback(
@@ -413,7 +488,7 @@ export function KaartExplorer() {
 
   const handleUnlockAreaParcel = React.useCallback(
     (parcel: PrioritizedAreaParcel) => {
-      setActionFeedback(null);
+      showFeedback(null);
       setUnlockingCode(parcel.kadastraleAanduiding);
       const mercator = lngLatToWebMercator(
         parcel.centroidLngLat[0],
@@ -450,13 +525,13 @@ export function KaartExplorer() {
               }
               return next;
             });
-            setActionFeedback({
+            showFeedback({
               type: "success",
               message: `Koopsom voor ${parcel.bagAdres} opgehaald (${res.creditsChargedTotal} cr · saldo ${res.newCreditsBalance} cr).`,
             });
           },
           onError: (err) => {
-            setActionFeedback({ type: "error", message: err.message });
+            showFeedback({ type: "error", message: err.message });
           },
           onSettled: () => {
             setUnlockingCode(null);
@@ -464,7 +539,7 @@ export function KaartExplorer() {
         }
       );
     },
-    [bulkUnlockMutation]
+    [bulkUnlockMutation, showFeedback]
   );
 
   const handleSelectAreaParcelsGroup = React.useCallback(
@@ -498,7 +573,7 @@ export function KaartExplorer() {
       });
       setActiveArea(null);
     },
-    [activeArea?.gemeenteName]
+    [activeArea?.gemeenteName, setSelectedMap]
   );
 
   const handleSelectLocation = React.useCallback(
@@ -558,21 +633,24 @@ export function KaartExplorer() {
         });
       }
     },
-    []
+    [setSelectedMap]
   );
 
-  const handleToggleParcel = React.useCallback((parcel: SelectedParcel) => {
-    setActiveArea(null);
-    setSelectedMap((prev) => {
-      const next = new Map(prev);
-      if (next.has(parcel.kadastraleAanduiding)) {
-        next.delete(parcel.kadastraleAanduiding);
-      } else {
-        next.set(parcel.kadastraleAanduiding, parcel);
-      }
-      return next;
-    });
-  }, []);
+  const handleToggleParcel = React.useCallback(
+    (parcel: SelectedParcel) => {
+      setActiveArea(null);
+      setSelectedMap((prev) => {
+        const next = new Map(prev);
+        if (next.has(parcel.kadastraleAanduiding)) {
+          next.delete(parcel.kadastraleAanduiding);
+        } else {
+          next.set(parcel.kadastraleAanduiding, parcel);
+        }
+        return next;
+      });
+    },
+    [setSelectedMap]
+  );
 
   const handleSelectParcelsBatch = React.useCallback(
     (parcels: SelectedParcel[]) => {
@@ -591,21 +669,59 @@ export function KaartExplorer() {
         return next;
       });
     },
-    []
+    [setSelectedMap]
   );
 
-  const handleRemoveParcel = React.useCallback((code: string) => {
-    setSelectedMap((prev) => {
-      const next = new Map(prev);
-      next.delete(code);
-      return next;
-    });
-  }, []);
+  const handleRemoveParcel = React.useCallback(
+    (code: string) => {
+      const removed = selectedMap.get(code);
+      setSelectedMap((prev) => {
+        const next = new Map(prev);
+        next.delete(code);
+        return next;
+      });
+      if (removed) {
+        showFeedback({
+          type: "success",
+          message: `${removed.bagAdres ?? code} verwijderd uit selectie.`,
+          actionLabel: "Ongedaan maken",
+          onAction: () => {
+            showFeedback(null);
+            setSelectedMap((prev) => {
+              const next = new Map(prev);
+              next.set(removed.kadastraleAanduiding, removed);
+              return next;
+            });
+          },
+        });
+      }
+    },
+    [selectedMap, setSelectedMap, showFeedback]
+  );
 
   const handleClearAll = React.useCallback(() => {
+    const snapshot = Array.from(selectedMap.values());
     setSelectedMap(new Map());
-    setActionFeedback(null);
-  }, []);
+    if (snapshot.length > 0) {
+      showFeedback({
+        type: "success",
+        message: `Selectie (${snapshot.length} ${
+          snapshot.length === 1 ? "perceel" : "percelen"
+        }) gewist.`,
+        actionLabel: "Ongedaan maken",
+        onAction: () => {
+          showFeedback(null);
+          const restored = new Map<string, SelectedParcel>();
+          for (const p of snapshot) {
+            restored.set(p.kadastraleAanduiding, p);
+          }
+          setSelectedMap(restored);
+        },
+      });
+    } else {
+      showFeedback(null);
+    }
+  }, [selectedMap, setSelectedMap, showFeedback]);
 
   const handleFlyToParcel = React.useCallback((parcel: SelectedParcel) => {
     mapRef.current?.flyTo(parcel.centroidLngLat, 18.2);
@@ -613,23 +729,40 @@ export function KaartExplorer() {
 
   const handleToggleFollowAll = React.useCallback(() => {
     if (selectedParcels.length === 0) return;
-    setActionFeedback(null);
+    showFeedback(null);
     const allFollowed = selectedParcels.every((p) =>
       followedIds.has(p.kadastraleAanduiding)
     );
 
     if (allFollowed) {
+      const snapshot = [...selectedParcels];
       unfollowMutation.mutate(
-        selectedParcels.map((p) => p.kadastraleAanduiding),
+        snapshot.map((p) => p.kadastraleAanduiding),
         {
           onSuccess: (res) => {
-            setActionFeedback({
+            showFeedback({
               type: "success",
               message: `${res.removedCount} perceel/percelen niet meer gevolgd.`,
+              actionLabel: "Ongedaan maken",
+              onAction: () => {
+                showFeedback(null);
+                followMutation.mutate(
+                  snapshot.map((p) => ({
+                    kadastraleAanduiding: p.kadastraleAanduiding,
+                    bagAdres: p.bagAdres ?? null,
+                    postcode: p.postcode ?? null,
+                    huisnummer: p.huisnummer ?? null,
+                    perceelOppervlakteM2: p.oppervlakte ?? null,
+                    woonOppervlakteM2: p.woonOppervlakteM2 ?? null,
+                    centroidMercator: p.centroidMercator,
+                    centroidLngLat: p.centroidLngLat,
+                  }))
+                );
+              },
             });
           },
           onError: (err) => {
-            setActionFeedback({ type: "error", message: err.message });
+            showFeedback({ type: "error", message: err.message });
           },
         }
       );
@@ -647,26 +780,48 @@ export function KaartExplorer() {
         })),
         {
           onSuccess: () => {
-            setActionFeedback({
+            showFeedback({
               type: "success",
               message: `${selectedParcels.length} perceel/percelen opgeslagen in Mijn Omgeving.`,
             });
           },
           onError: (err) => {
-            setActionFeedback({ type: "error", message: err.message });
+            showFeedback({ type: "error", message: err.message });
           },
         }
       );
     }
-  }, [selectedParcels, followedIds, followMutation, unfollowMutation]);
+  }, [selectedParcels, followedIds, followMutation, unfollowMutation, showFeedback]);
 
   const handleToggleFollowSingle = React.useCallback(
     (parcel: SelectedParcel) => {
-      setActionFeedback(null);
+      showFeedback(null);
       if (followedIds.has(parcel.kadastraleAanduiding)) {
         unfollowMutation.mutate([parcel.kadastraleAanduiding], {
+          onSuccess: () => {
+            showFeedback({
+              type: "success",
+              message: `${parcel.bagAdres ?? parcel.kadastraleAanduiding} niet meer gevolgd.`,
+              actionLabel: "Ongedaan maken",
+              onAction: () => {
+                showFeedback(null);
+                followMutation.mutate([
+                  {
+                    kadastraleAanduiding: parcel.kadastraleAanduiding,
+                    bagAdres: parcel.bagAdres ?? null,
+                    postcode: parcel.postcode ?? null,
+                    huisnummer: parcel.huisnummer ?? null,
+                    perceelOppervlakteM2: parcel.oppervlakte ?? null,
+                    woonOppervlakteM2: parcel.woonOppervlakteM2 ?? null,
+                    centroidMercator: parcel.centroidMercator,
+                    centroidLngLat: parcel.centroidLngLat,
+                  },
+                ]);
+              },
+            });
+          },
           onError: (err) =>
-            setActionFeedback({ type: "error", message: err.message }),
+            showFeedback({ type: "error", message: err.message }),
         });
       } else {
         followMutation.mutate(
@@ -684,17 +839,17 @@ export function KaartExplorer() {
           ],
           {
             onError: (err) =>
-              setActionFeedback({ type: "error", message: err.message }),
+              showFeedback({ type: "error", message: err.message }),
           }
         );
       }
     },
-    [followedIds, followMutation, unfollowMutation]
+    [followedIds, followMutation, unfollowMutation, showFeedback]
   );
 
   const handleBulkUnlockSelected = React.useCallback(() => {
     if (selectedParcels.length === 0) return;
-    setActionFeedback(null);
+    showFeedback(null);
 
     bulkUnlockMutation.mutate(
       selectedParcels.map((p) => ({
@@ -723,21 +878,21 @@ export function KaartExplorer() {
             }
             return next;
           });
-          setActionFeedback({
+          showFeedback({
             type: "success",
             message: `${res.newlyUnlockedCount} koopsom(men) ontgrendeld (${res.creditsChargedTotal} cr · saldo ${res.newCreditsBalance} cr).`,
           });
         },
         onError: (err) => {
-          setActionFeedback({ type: "error", message: err.message });
+          showFeedback({ type: "error", message: err.message });
         },
       }
     );
-  }, [selectedParcels, bulkUnlockMutation]);
+  }, [selectedParcels, bulkUnlockMutation, showFeedback]);
 
   const handleOneClickUnlockMutation = React.useCallback(
     (parcel: PortfolioParcelItem) => {
-      setActionFeedback(null);
+      showFeedback(null);
       bulkUnlockMutation.mutate(
         [
           {
@@ -753,18 +908,18 @@ export function KaartExplorer() {
         ],
         {
           onSuccess: (res) => {
-            setActionFeedback({
+            showFeedback({
               type: "success",
               message: `Koopsom voor ${parcel.kadastraleAanduiding} opgehaald (1 cr · saldo ${res.newCreditsBalance} cr).`,
             });
           },
           onError: (err) => {
-            setActionFeedback({ type: "error", message: err.message });
+            showFeedback({ type: "error", message: err.message });
           },
         }
       );
     },
-    [bulkUnlockMutation]
+    [bulkUnlockMutation, showFeedback]
   );
 
   const hasParcelPanel =
@@ -797,12 +952,14 @@ export function KaartExplorer() {
 
         {/* Zwevende feedback-toast wanneer SelectionPanel niet open is */}
         {!hasParcelPanel && actionFeedback && (
-          <div className="pointer-events-none absolute top-16 left-1/2 z-30 w-[min(92%,420px)] -translate-x-1/2 md:top-4 md:w-auto">
+          <div className="pointer-events-none absolute top-16 left-1/2 z-30 w-[min(92%,460px)] -translate-x-1/2 md:top-4 md:w-auto">
             <FeedbackBanner
               type={actionFeedback.type}
               message={actionFeedback.message}
+              actionLabel={actionFeedback.actionLabel}
+              onAction={actionFeedback.onAction}
               variant="toast"
-              onDismiss={() => setActionFeedback(null)}
+              onDismiss={() => showFeedback(null)}
               className="pointer-events-auto"
             />
           </div>
@@ -832,7 +989,7 @@ export function KaartExplorer() {
                   setInteractionMode((m) => (m === "box" ? "click" : "box"))
                 }
                 aria-pressed={interactionMode === "box"}
-                title="Sleep een kader om meerdere percelen tegelijk te selecteren"
+                title="Sleep een kader om meerdere percelen tegelijk te selecteren (sneltoets: B)"
                 className={cn(
                   "flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all cursor-pointer sm:px-3 md:min-h-[30px]",
                   interactionMode === "box"
@@ -853,7 +1010,7 @@ export function KaartExplorer() {
                   setBasemapMode((m) => (m === "luchtfoto" ? "brt" : "luchtfoto"))
                 }
                 aria-pressed={basemapMode === "luchtfoto"}
-                title="Wissel tussen kaart en luchtfoto"
+                title="Wissel tussen kaart en luchtfoto (sneltoets: L)"
                 className={cn(
                   "flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all cursor-pointer sm:px-3 md:min-h-[30px]",
                   basemapMode === "luchtfoto"
@@ -904,7 +1061,7 @@ export function KaartExplorer() {
                 onToggleFollowSingle={handleToggleFollowSingle}
                 onBulkUnlockSelected={handleBulkUnlockSelected}
                 onDismissLookup={() => setActiveLookup(null)}
-                onDismissFeedback={() => setActionFeedback(null)}
+                onDismissFeedback={() => showFeedback(null)}
               />
             )}
           </div>

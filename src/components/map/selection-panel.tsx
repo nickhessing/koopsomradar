@@ -37,7 +37,12 @@ interface SelectionPanelProps {
   creditsBalance?: number;
   isFollowPending?: boolean;
   isUnlockPending?: boolean;
-  actionFeedback?: { type: "success" | "error"; message: string } | null;
+  actionFeedback?: {
+    type: "success" | "error";
+    message: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  } | null;
   onRemoveParcel: (kadastraleAanduiding: string) => void;
   onClearAll: () => void;
   onFlyToParcel: (parcel: SelectedParcel) => void;
@@ -176,6 +181,8 @@ export function SelectionPanel({
         <FeedbackBanner
           type={actionFeedback.type}
           message={actionFeedback.message}
+          actionLabel={actionFeedback.actionLabel}
+          onAction={actionFeedback.onAction}
           variant="inline"
           onDismiss={onDismissFeedback}
         />

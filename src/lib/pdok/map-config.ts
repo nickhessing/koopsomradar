@@ -133,6 +133,10 @@ export interface DynamicPriceScale {
   minLabel: string;
   midLabel: string;
   maxLabel: string;
+  medianValue: number | null;
+  medianLabel: string | null;
+  averageValue: number | null;
+  averageLabel: string | null;
   sampleCount: number;
   scope: "viewport" | "portfolio" | "default";
 }
@@ -216,12 +220,40 @@ function buildDefaultScale(metric: PriceColorMetric): DynamicPriceScale {
     minLabel: formatCompactMetricValue(minEuro, metric),
     midLabel: formatCompactMetricValue(midEuro, metric),
     maxLabel: formatCompactMetricValue(maxEuro, metric),
+    medianValue: null,
+    medianLabel: null,
+    averageValue: null,
+    averageLabel: null,
     sampleCount: 0,
     scope: "default",
   };
 }
 
 export const DEFAULT_PRICE_SCALE: DynamicPriceScale = buildDefaultScale("koopsom");
+
+function computeMedianAndAverage(
+  sorted: number[],
+  metric: PriceColorMetric
+): {
+  medianValue: number;
+  medianLabel: string;
+  averageValue: number;
+  averageLabel: string;
+} {
+  const mid = Math.floor(sorted.length / 2);
+  const medianValue =
+    sorted.length % 2 === 1
+      ? sorted[mid]
+      : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+  const sum = sorted.reduce((acc, v) => acc + v, 0);
+  const averageValue = Math.round(sum / sorted.length);
+  return {
+    medianValue,
+    medianLabel: formatCompactMetricValue(medianValue, metric),
+    averageValue,
+    averageLabel: formatCompactMetricValue(averageValue, metric),
+  };
+}
 
 /**
  * Berekent een dynamische, uitschieter-bestendige kleurschaal op basis van de
@@ -256,6 +288,8 @@ export function computeDynamicPriceScale(
   if (active.length === 0) {
     return buildDefaultScale(metric);
   }
+
+  const summary = computeMedianAndAverage(active, metric);
 
   let rawMin: number;
   let rawMax: number;
@@ -300,6 +334,7 @@ export function computeDynamicPriceScale(
       minLabel: formatCompactMetricValue(minEuro, metric),
       midLabel: formatCompactMetricValue(midEuro, metric),
       maxLabel: formatCompactMetricValue(maxEuro, metric),
+      ...summary,
       sampleCount: active.length,
       scope,
     };
@@ -340,6 +375,7 @@ export function computeDynamicPriceScale(
     minLabel: formatCompactMetricValue(minVal, metric),
     midLabel: formatCompactMetricValue(midVal, metric),
     maxLabel: formatCompactMetricValue(maxVal, metric),
+    ...summary,
     sampleCount: active.length,
     scope,
   };

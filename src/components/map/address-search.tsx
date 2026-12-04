@@ -4,6 +4,7 @@ import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Building2,
+  Clock,
   Grid2x2,
   Hash,
   Layers,
@@ -30,6 +31,7 @@ import type {
   SearchLevelFilter,
   UnifiedSearchResult,
 } from "@/lib/areas/types";
+import { useRecentSearches } from "@/lib/map-preferences";
 import { cn } from "@/lib/utils";
 
 interface AddressSearchProps {
@@ -143,6 +145,17 @@ function LevelIcon({
   }
 }
 
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    target.isContentEditable
+  );
+}
+
 export function AddressSearch({
   onSelectLocation,
   onSelectArea,
@@ -155,6 +168,13 @@ export function AddressSearch({
   const [activeIndex, setActiveIndex] = React.useState(-1);
   const [isLookingUp, setIsLookingUp] = React.useState(false);
   const [lookupError, setLookupError] = React.useState<string | null>(null);
+
+  const {
+    recentSearches,
+    addRecentSearch,
+    removeRecentSearch,
+    clearRecentSearches,
+  } = useRecentSearches();
 
   const containerRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
@@ -169,7 +189,15 @@ export function AddressSearch({
 
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      const isCmdK = (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k";
+      const isSlash =
+        e.key === "/" &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !isEditableElement(e.target);
+
+      if (isCmdK || isSlash) {
         e.preventDefault();
         inputRef.current?.focus();
         inputRef.current?.select();
@@ -207,17 +235,34 @@ export function AddressSearch({
     placeholderData: (prev) => prev,
   });
 
+  const filteredRecent = React.useMemo(() => {
+    if (levelFilter === "all") return recentSearches;
+    if (levelFilter === "adres") {
+      return recentSearches.filter(
+        (r) => r.level === "adres" || r.level === "weg" || r.level === "perceel"
+      );
+    }
+    return recentSearches.filter((r) => r.level === levelFilter);
+  }, [recentSearches, levelFilter]);
+
+  const filteredExamples = React.useMemo(() => {
+    const recentIds = new Set(filteredRecent.map((r) => r.id));
+    const base =
+      levelFilter === "all"
+        ? QUICK_EXAMPLES
+        : QUICK_EXAMPLES.filter((e) => e.level === levelFilter);
+    return base.filter((e) => !recentIds.has(e.id));
+  }, [filteredRecent, levelFilter]);
+
   // Sorteer en groepeer resultaten op officiële hiërarchievolgorde
   const orderedResults = React.useMemo(() => {
     if (debouncedQuery.length < 2) {
-      return levelFilter === "all"
-        ? QUICK_EXAMPLES
-        : QUICK_EXAMPLES.filter((e) => e.level === levelFilter);
+      return [...filteredRecent, ...filteredExamples];
     }
     return [...rawResults].sort(
       (a, b) => LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level]
     );
-  }, [rawResults, debouncedQuery, levelFilter]);
+  }, [rawResults, debouncedQuery, filteredRecent, filteredExamples]);
 
   const groupedResults = React.useMemo(() => {
     const groups: Array<{
@@ -277,6 +322,7 @@ export function AddressSearch({
             setLookupError("Gebiedsgrenzen konden niet worden geladen.");
             return;
           }
+          addRecentSearch(item);
           onSelectArea(area);
         } else if (item.pdokId) {
           const lookup = await fetchPdokLookup(item.pdokId, controller.signal);
@@ -289,6 +335,7 @@ export function AddressSearch({
             setLookupError("Coördinaten ontbreken in PDOK-resultaat.");
             return;
           }
+          addRecentSearch(item);
           onSelectLocation({ lngLat, lookup });
         }
       } catch (err) {
@@ -301,7 +348,7 @@ export function AddressSearch({
         }
       }
     },
-    [onSelectArea, onSelectLocation]
+    [addRecentSearch, onSelectArea, onSelectLocation]
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -470,69 +517,166 @@ export function AddressSearch({
               </div>
             ) : (
               <>
-                {debouncedQuery.length < 2 && (
-                  <div className="px-3.5 pt-1.5 pb-1 text-[10px] font-medium tracking-wider text-slate-400 uppercase">
-                    Selecteer op gebiedsniveau
-                  </div>
-                )}
+                {debouncedQuery.length < 2 ? (
+                  <>
+                    {filteredRecent.length > 0 && (
+                      <div className="border-b border-slate-100 pb-1.5">
+                        <div className="flex items-center justify-between px-3.5 pt-1.5 pb-1">
+                          <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                            Recent bekeken
+                          </span>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              clearRecentSearches();
+                            }}
+                            className="text-[10px] font-medium text-slate-400 transition-colors hover:text-slate-700 cursor-pointer"
+                          >
+                            Wis
+                          </button>
+                        </div>
+                        <ul>
+                          {filteredRecent.map((item, flatIndex) => (
+                            <SearchResultRow
+                              key={`recent:${item.id}`}
+                              item={item}
+                              flatIndex={flatIndex}
+                              isActive={flatIndex === clampedActiveIndex}
+                              isRecent
+                              onHover={setActiveIndex}
+                              onPick={handleSelectItem}
+                              onRemoveRecent={removeRecentSearch}
+                            />
+                          ))}
+                        </ul>
+                      </div>
+                    )}
 
-                {groupedResults.map((group) => (
-                  <div key={group.level} className="pb-1 last:pb-0">
-                    {debouncedQuery.length >= 2 && (
+                    {filteredExamples.length > 0 && (
+                      <div className="pt-1">
+                        <div className="px-3.5 pt-1 pb-1 text-[10px] font-medium tracking-wider text-slate-400 uppercase">
+                          Selecteer op gebiedsniveau
+                        </div>
+                        <ul>
+                          {filteredExamples.map((item, idx) => {
+                            const flatIndex = filteredRecent.length + idx;
+                            return (
+                              <SearchResultRow
+                                key={item.id}
+                                item={item}
+                                flatIndex={flatIndex}
+                                isActive={flatIndex === clampedActiveIndex}
+                                onHover={setActiveIndex}
+                                onPick={handleSelectItem}
+                              />
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  groupedResults.map((group) => (
+                    <div key={group.level} className="pb-1 last:pb-0">
                       <div className="px-3.5 pt-2 pb-1 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
                         {group.label}
                       </div>
-                    )}
-                    <ul>
-                      {group.items.map(({ item, flatIndex }) => {
-                        const isActive = flatIndex === clampedActiveIndex;
-                        return (
-                          <li
+                      <ul>
+                        {group.items.map(({ item, flatIndex }) => (
+                          <SearchResultRow
                             key={item.id}
-                            id={`pdok-option-${flatIndex}`}
-                            role="option"
-                            aria-selected={isActive}
-                            onMouseEnter={() => setActiveIndex(flatIndex)}
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              void handleSelectItem(item);
-                            }}
-                            className={cn(
-                              "flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2 text-left transition-colors",
-                              isActive ? "bg-slate-100/80" : "hover:bg-slate-50"
-                            )}
-                          >
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              <LevelIcon
-                                level={item.level}
-                                active={isActive}
-                              />
-                              <div className="min-w-0">
-                                <div className="truncate text-[13px] font-medium text-slate-900">
-                                  {item.title}
-                                </div>
-                                <div className="truncate text-[11px] text-slate-400">
-                                  {item.subtitle}
-                                </div>
-                              </div>
-                            </div>
-
-                            {item.woningvoorraad ? (
-                              <span className="shrink-0 font-mono text-[11px] text-slate-400 tabular-nums">
-                                {item.woningvoorraad.toLocaleString("nl-NL")} won.
-                              </span>
-                            ) : null}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-                ))}
+                            item={item}
+                            flatIndex={flatIndex}
+                            isActive={flatIndex === clampedActiveIndex}
+                            onHover={setActiveIndex}
+                            onPick={handleSelectItem}
+                          />
+                        ))}
+                      </ul>
+                    </div>
+                  ))
+                )}
               </>
             )}
           </div>
         </div>
       )}
     </div>
+  );
+}
+
+interface SearchResultRowProps {
+  item: UnifiedSearchResult;
+  flatIndex: number;
+  isActive: boolean;
+  isRecent?: boolean;
+  onHover: (index: number) => void;
+  onPick: (item: UnifiedSearchResult) => Promise<void> | void;
+  onRemoveRecent?: (id: string) => void;
+}
+
+function SearchResultRow({
+  item,
+  flatIndex,
+  isActive,
+  isRecent = false,
+  onHover,
+  onPick,
+  onRemoveRecent,
+}: SearchResultRowProps) {
+  return (
+    <li
+      id={`pdok-option-${flatIndex}`}
+      role="option"
+      aria-selected={isActive}
+      onMouseEnter={() => onHover(flatIndex)}
+      onMouseDown={(e) => {
+        e.preventDefault();
+        void onPick(item);
+      }}
+      className={cn(
+        "group flex cursor-pointer items-center justify-between gap-2.5 px-3.5 py-2 text-left transition-colors",
+        isActive ? "bg-slate-100/80" : "hover:bg-slate-50"
+      )}
+    >
+      <div className="flex min-w-0 items-center gap-2.5">
+        {isRecent ? (
+          <Clock
+            className="h-3.5 w-3.5 shrink-0 text-slate-400"
+            strokeWidth={1.75}
+          />
+        ) : (
+          <LevelIcon level={item.level} active={isActive} />
+        )}
+        <div className="min-w-0">
+          <div className="truncate text-[13px] font-medium text-slate-900">
+            {item.title}
+          </div>
+          <div className="truncate text-[11px] text-slate-400">
+            {item.subtitle}
+          </div>
+        </div>
+      </div>
+
+      {isRecent && onRemoveRecent ? (
+        <button
+          type="button"
+          aria-label={`${item.title} verwijderen uit recent`}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onRemoveRecent(item.id);
+          }}
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-300 opacity-100 transition-colors hover:bg-slate-200/70 hover:text-slate-700 md:opacity-0 md:group-hover:opacity-100 cursor-pointer"
+        >
+          <X className="h-3 w-3" strokeWidth={1.75} />
+        </button>
+      ) : item.woningvoorraad ? (
+        <span className="shrink-0 font-mono text-[11px] text-slate-400 tabular-nums">
+          {item.woningvoorraad.toLocaleString("nl-NL")} won.
+        </span>
+      ) : null}
+    </li>
   );
 }

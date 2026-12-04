@@ -10,9 +10,13 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import {
   AlertCircle,
   BellRing,
+  Check,
   Loader2,
+  LocateFixed,
+  Maximize2,
   Minus,
   Plus,
+  Share2,
   ZoomIn,
 } from "lucide-react";
 import {
@@ -52,7 +56,13 @@ import {
   formatEuroPerM2,
   lngLatToWebMercator,
 } from "@/lib/utils";
-import { loadSavedMapView, saveMapView } from "@/lib/map-preferences";
+import {
+  buildShareableMapUrl,
+  isValidNetherlandsLngLat,
+  loadSavedMapView,
+  saveMapView,
+  syncUrlWithMapView,
+} from "@/lib/map-preferences";
 
 export interface CadastralMapHandle {
   flyTo: (center: [number, number], zoom?: number) => void;
@@ -324,9 +334,154 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     const [hoveredCluster, setHoveredCluster] =
       React.useState<HoveredClusterInfo | null>(null);
     const [marquee, setMarquee] = React.useState<MarqueeRect | null>(null);
+    const [isLocating, setIsLocating] = React.useState<boolean>(false);
+    const [linkCopied, setLinkCopied] = React.useState<boolean>(false);
+    const [utilityNotice, setUtilityNotice] = React.useState<string | null>(null);
 
     const boxStartRef = React.useRef<{ x: number; y: number } | null>(null);
     const suppressNextClickRef = React.useRef<boolean>(false);
+    const noticeTimerRef = React.useRef<number | null>(null);
+
+    const showUtilityNotice = React.useCallback((msg: string) => {
+      setUtilityNotice(msg);
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+      noticeTimerRef.current = window.setTimeout(() => {
+        setUtilityNotice(null);
+      }, 2800);
+    }, []);
+
+    React.useEffect(() => {
+      return () => {
+        if (noticeTimerRef.current !== null) {
+          window.clearTimeout(noticeTimerRef.current);
+        }
+      };
+    }, []);
+
+    const handleLocateUser = React.useCallback(() => {
+      const map = mapRef.current;
+      if (!map) return;
+      if (typeof navigator === "undefined" || !navigator.geolocation) {
+        showUtilityNotice("Locatiebepaling wordt niet ondersteund door deze browser.");
+        return;
+      }
+      setIsLocating(true);
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          setIsLocating(false);
+          const lng = pos.coords.longitude;
+          const lat = pos.coords.latitude;
+          if (!isValidNetherlandsLngLat(lng, lat)) {
+            showUtilityNotice("Je huidige locatie ligt buiten Nederland.");
+            return;
+          }
+          map.flyTo({
+            center: [lng, lat],
+            zoom: 17.6,
+            speed: 1.5,
+            curve: 1.25,
+            essential: true,
+          });
+        },
+        () => {
+          setIsLocating(false);
+          showUtilityNotice("Locatietoegang geweigerd of niet beschikbaar.");
+        },
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 30_000 }
+      );
+    }, [showUtilityNotice]);
+
+    const handleFitPortfolio = React.useCallback(() => {
+      const map = mapRef.current;
+      const points = overviewPointsRef.current;
+      if (!map || points.length === 0) return;
+
+      if (points.length === 1) {
+        map.flyTo({
+          center: points[0].centroidLngLat,
+          zoom: 17.8,
+          speed: 1.5,
+          essential: true,
+        });
+        return;
+      }
+
+      let minLng = Infinity;
+      let minLat = Infinity;
+      let maxLng = -Infinity;
+      let maxLat = -Infinity;
+      for (const pt of points) {
+        const [lng, lat] = pt.centroidLngLat;
+        if (lng < minLng) minLng = lng;
+        if (lng > maxLng) maxLng = lng;
+        if (lat < minLat) minLat = lat;
+        if (lat > maxLat) maxLat = lat;
+      }
+
+      if (!Number.isFinite(minLng)) return;
+
+      const isMobile =
+        typeof window !== "undefined" && window.innerWidth < 768;
+      map.fitBounds(
+        [
+          [minLng, minLat],
+          [maxLng, maxLat],
+        ],
+        {
+          padding: isMobile
+            ? { top: 84, bottom: 140, left: 40, right: 56 }
+            : { top: 84, bottom: 110, left: 64, right: 84 },
+          maxZoom: 17.8,
+          duration: 700,
+          essential: true,
+        }
+      );
+    }, []);
+
+    const handleShareLink = React.useCallback(async () => {
+      const map = mapRef.current;
+      if (!map) return;
+      const c = map.getCenter();
+      const view = { center: [c.lng, c.lat] as [number, number], zoom: map.getZoom() };
+      syncUrlWithMapView(view);
+      const shareUrl = buildShareableMapUrl(view);
+
+      let copied = false;
+      if (navigator.clipboard && window.isSecureContext) {
+        try {
+          await navigator.clipboard.writeText(shareUrl);
+          copied = true;
+        } catch {
+          copied = false;
+        }
+      }
+
+      if (!copied) {
+        try {
+          const el = document.createElement("textarea");
+          el.value = shareUrl;
+          el.setAttribute("readonly", "");
+          el.style.position = "fixed";
+          el.style.opacity = "0";
+          document.body.appendChild(el);
+          el.select();
+          copied = document.execCommand("copy");
+          el.remove();
+        } catch {
+          copied = false;
+        }
+      }
+
+      if (copied) {
+        setLinkCopied(true);
+        showUtilityNotice("Deelbare kaartlink gekopieerd");
+        window.setTimeout(() => setLinkCopied(false), 2000);
+      } else {
+        showUtilityNotice("URL bijgewerkt — kopieer uit adresbalk");
+      }
+    }, [showUtilityNotice]);
 
     React.useImperativeHandle(ref, () => ({
       flyTo: (center: [number, number], targetZoom = 17.8) => {
@@ -429,9 +584,13 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
           mapRef.current = map;
           appliedBasemapRef.current = initialMode;
 
-          const persistCurrentView = () => {
+          const persistCurrentView = (syncUrl = false) => {
             const c = map.getCenter();
-            saveMapView({ center: [c.lng, c.lat], zoom: map.getZoom() });
+            const view = { center: [c.lng, c.lat] as [number, number], zoom: map.getZoom() };
+            saveMapView(view);
+            if (syncUrl) {
+              syncUrlWithMapView(view);
+            }
           };
 
           const syncViewportBounds = () => {
@@ -474,7 +633,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
           });
 
           map.on("moveend", () => {
-            persistCurrentView();
+            persistCurrentView(true);
             syncViewportBounds();
             emitViewportDebounced(map, false);
           });
@@ -1160,41 +1319,64 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
                       dynamicPriceScale.sampleCount === 1
                         ? "zichtbaar perceel"
                         : "zichtbare percelen"
-                    } in beeld`
+                    } in beeld${
+                      dynamicPriceScale.averageLabel
+                        ? ` · Gemiddelde: ${dynamicPriceScale.averageLabel}`
+                        : ""
+                    }`
                   : `Kleurschaal: ${PRICE_COLOR_METRIC_META[activeColorMetric].description}`
               }
               className="pointer-events-auto inline-flex flex-col items-start gap-1.5 rounded-xl border border-slate-200/80 bg-white/95 px-2.5 py-1.5 text-[11px] text-slate-600 shadow-[0_2px_12px_rgba(15,23,42,0.06)] backdrop-blur-md"
             >
-              {/* 3-weg kleurschaal-kiezer: Koopsom | €/m² binnen | €/m² perceel */}
-              <div
-                role="radiogroup"
-                aria-label="Kleur bepalen op"
-                className="flex items-center rounded-lg bg-slate-100/90 p-0.5"
-              >
-                {COLOR_METRIC_ORDER.map((metric) => {
-                  const active = activeColorMetric === metric;
-                  return (
-                    <button
-                      key={metric}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      data-color-metric={metric}
-                      onClick={() => handleChangeColorMetric(metric)}
-                      title={PRICE_COLOR_METRIC_META[metric].description}
-                      className={cn(
-                        "rounded-md px-2 py-0.5 text-[10.5px] font-medium whitespace-nowrap transition-all cursor-pointer",
-                        active
-                          ? "bg-slate-900 text-white shadow-xs"
-                          : "text-slate-600 hover:text-slate-950"
-                      )}
+              {/* Rij 1: 3-weg kleurschaal-kiezer + live mediaan in beeld */}
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <div
+                  role="radiogroup"
+                  aria-label="Kleur bepalen op"
+                  className="flex items-center rounded-lg bg-slate-100/90 p-0.5"
+                >
+                  {COLOR_METRIC_ORDER.map((metric) => {
+                    const active = activeColorMetric === metric;
+                    return (
+                      <button
+                        key={metric}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        data-color-metric={metric}
+                        onClick={() => handleChangeColorMetric(metric)}
+                        title={PRICE_COLOR_METRIC_META[metric].description}
+                        className={cn(
+                          "rounded-md px-2 py-0.5 text-[10.5px] font-medium whitespace-nowrap transition-all cursor-pointer",
+                          active
+                            ? "bg-slate-900 text-white shadow-xs"
+                            : "text-slate-600 hover:text-slate-950"
+                        )}
+                      >
+                        {PRICE_COLOR_METRIC_META[metric].shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {dynamicPriceScale.scope === "viewport" &&
+                  dynamicPriceScale.medianLabel && (
+                    <span
+                      id="map-viewport-median"
+                      className="inline-flex items-center gap-1 text-[10.5px] text-slate-500 tabular-nums"
                     >
-                      {PRICE_COLOR_METRIC_META[metric].shortLabel}
-                    </button>
-                  );
-                })}
+                      <span>Mediaan</span>
+                      <strong className="font-mono font-semibold text-slate-900">
+                        {dynamicPriceScale.medianLabel}
+                      </strong>
+                      <span className="text-slate-400">
+                        ({dynamicPriceScale.sampleCount})
+                      </span>
+                    </span>
+                  )}
               </div>
 
+              {/* Rij 2: Status + dynamische 5-staps gradient */}
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                 <span className="flex items-center gap-1.5">
                   <span className="h-2 w-2 rounded-full bg-blue-600" />
@@ -1221,25 +1403,94 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
           )}
         </div>
 
-        {/* Zoom-knoppen (rechtsonder boven verplichte bronvermelding) */}
-        <div className="pointer-events-auto absolute right-3 bottom-11 z-20 flex flex-col overflow-hidden rounded-xl border border-slate-200/80 bg-white/95 shadow-[0_4px_16px_rgba(15,23,42,0.08)] backdrop-blur-md">
-          <button
-            type="button"
-            onClick={() => mapRef.current?.zoomIn({ duration: 220 })}
-            aria-label="Inzoomen"
-            className="flex h-8 w-8 items-center justify-center text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-950 cursor-pointer"
+        {/* Korte statusmelding bij GPS / Deel-link */}
+        {utilityNotice && (
+          <div
+            role="status"
+            className="pointer-events-none absolute right-14 bottom-12 z-30 rounded-lg border border-slate-200/80 bg-slate-900/92 px-2.5 py-1.5 text-[11px] font-medium text-white shadow-md backdrop-blur-md"
           >
-            <Plus className="h-4 w-4" strokeWidth={1.75} />
-          </button>
-          <div className="h-px bg-slate-100" />
-          <button
-            type="button"
-            onClick={() => mapRef.current?.zoomOut({ duration: 220 })}
-            aria-label="Uitzoomen"
-            className="flex h-8 w-8 items-center justify-center text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-950 cursor-pointer"
-          >
-            <Minus className="h-4 w-4" strokeWidth={1.75} />
-          </button>
+            {utilityNotice}
+          </div>
+        )}
+
+        {/* Rechtsonder: GPS + Portefeuille-overzicht + Deel link + Zoom-knoppen */}
+        <div className="pointer-events-auto absolute right-3 bottom-11 z-20 flex flex-col gap-1.5">
+          <div className="flex flex-col overflow-hidden rounded-xl border border-slate-200/80 bg-white/95 shadow-[0_4px_16px_rgba(15,23,42,0.08)] backdrop-blur-md">
+            <button
+              type="button"
+              id="map-btn-locate"
+              onClick={handleLocateUser}
+              disabled={isLocating}
+              aria-label="Naar mijn huidige locatie"
+              title="Naar mijn huidige locatie (GPS)"
+              className="flex h-8 w-8 items-center justify-center text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-950 disabled:opacity-60 cursor-pointer"
+            >
+              {isLocating ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
+              ) : (
+                <LocateFixed className="h-3.5 w-3.5" strokeWidth={1.75} />
+              )}
+            </button>
+
+            {overviewPoints.length > 0 && (
+              <>
+                <div className="h-px bg-slate-100" />
+                <button
+                  type="button"
+                  id="map-btn-fit-portfolio"
+                  onClick={handleFitPortfolio}
+                  aria-label="Toon al mijn gevolgde percelen in beeld"
+                  title="Toon heel mijn portefeuille in beeld"
+                  className="flex h-8 w-8 items-center justify-center text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-950 cursor-pointer"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                </button>
+              </>
+            )}
+
+            <div className="h-px bg-slate-100" />
+            <button
+              type="button"
+              id="map-btn-share"
+              onClick={() => void handleShareLink()}
+              aria-label="Kopieer deelbare kaartlink"
+              title="Kopieer deelbare kaartlink"
+              className={cn(
+                "flex h-8 w-8 items-center justify-center transition-colors cursor-pointer",
+                linkCopied
+                  ? "bg-emerald-50 text-emerald-700"
+                  : "text-slate-600 hover:bg-slate-50 hover:text-slate-950"
+              )}
+            >
+              {linkCopied ? (
+                <Check className="h-3.5 w-3.5" strokeWidth={2} />
+              ) : (
+                <Share2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+              )}
+            </button>
+          </div>
+
+          <div className="flex flex-col overflow-hidden rounded-xl border border-slate-200/80 bg-white/95 shadow-[0_4px_16px_rgba(15,23,42,0.08)] backdrop-blur-md">
+            <button
+              type="button"
+              onClick={() => mapRef.current?.zoomIn({ duration: 220 })}
+              aria-label="Inzoomen"
+              title="Inzoomen"
+              className="flex h-8 w-8 items-center justify-center text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-950 cursor-pointer"
+            >
+              <Plus className="h-4 w-4" strokeWidth={1.75} />
+            </button>
+            <div className="h-px bg-slate-100" />
+            <button
+              type="button"
+              onClick={() => mapRef.current?.zoomOut({ duration: 220 })}
+              aria-label="Uitzoomen"
+              title="Uitzoomen"
+              className="flex h-8 w-8 items-center justify-center text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-950 cursor-pointer"
+            >
+              <Minus className="h-4 w-4" strokeWidth={1.75} />
+            </button>
+          </div>
         </div>
 
         {/* VERPLICHTE BRONVERMELDING (Kadaster Algemene Leveringsvoorwaarden CC-BY) */}

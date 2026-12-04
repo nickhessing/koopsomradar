@@ -33,12 +33,14 @@ import {
 } from "@/lib/areas/types";
 import type { PrioritizedAreaParcel } from "@/lib/areas/parcel-sorting";
 import {
+  useFollowAreaMutation,
   useFollowedAreasQuery,
   useUnfollowAreaMutation,
 } from "@/hooks/use-areas";
 import {
   useAccountQuery,
   useBulkUnlockMutation,
+  useFollowParcelsMutation,
   usePortfolioQuery,
   useUnfollowParcelsMutation,
   useViewportParcelsQuery,
@@ -64,10 +66,32 @@ import {
   formatEuroPerM2,
   lngLatToWebMercator,
 } from "@/lib/utils";
-import { useMapPreferences } from "@/lib/map-preferences";
+import {
+  useDashboardUiState,
+  useMapPreferences,
+  type DashboardFilterTab,
+} from "@/lib/map-preferences";
 
-type FilterTab = "all" | "areas" | "mutations" | "unlocked" | "locked";
+type FilterTab = DashboardFilterTab;
 type MobileView = "list" | "map";
+
+interface DashboardFeedbackState {
+  type: "success" | "error";
+  message: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    target.isContentEditable
+  );
+}
 
 function AreaLevelIcon({ level }: { level: AreaLevel }) {
   const cls = "h-3.5 w-3.5 shrink-0 text-blue-600";
@@ -87,22 +111,89 @@ function AreaLevelIcon({ level }: { level: AreaLevel }) {
 
 export function PortfolioDashboard() {
   const mapRef = React.useRef<CadastralMapHandle>(null);
+  const searchInputRef = React.useRef<HTMLInputElement>(null);
 
   const [mobileView, setMobileView] = React.useState<MobileView>("list");
   const { basemapMode, colorMetric, setBasemapMode, setColorMetric } =
     useMapPreferences();
+  const { filterTab, activeAreaCode, setFilterTab, setActiveAreaCode } =
+    useDashboardUiState();
   const [viewportBBox, setViewportBBox] = React.useState<ViewportBBox3857 | null>(
     null
   );
-  const [filterTab, setFilterTab] = React.useState<FilterTab>("all");
   const [searchQuery, setSearchQuery] = React.useState("");
   const [focusedCode, setFocusedCode] = React.useState<string | null>(null);
-  const [activeAreaCode, setActiveAreaCode] = React.useState<string | null>(null);
   const [unlockingCode, setUnlockingCode] = React.useState<string | null>(null);
-  const [feedback, setFeedback] = React.useState<{
-    type: "success" | "error";
-    message: string;
-  } | null>(null);
+  const [feedback, setFeedback] = React.useState<DashboardFeedbackState | null>(
+    null
+  );
+
+  const feedbackTimerRef = React.useRef<number | null>(null);
+  const showFeedback = React.useCallback(
+    (next: DashboardFeedbackState | null, autoDismissMs = 6000) => {
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+        feedbackTimerRef.current = null;
+      }
+      setFeedback(next);
+      if (next && next.type === "success" && autoDismissMs > 0) {
+        feedbackTimerRef.current = window.setTimeout(() => {
+          setFeedback(null);
+        }, autoDismissMs);
+      }
+    },
+    []
+  );
+
+  React.useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Desktop power-user sneltoetsen op /dashboard
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const isCmdK = (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k";
+      const isSlash =
+        e.key === "/" &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !isEditableTarget(e.target);
+
+      if (isCmdK || isSlash) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableTarget(e.target)) return;
+
+      const key = e.key.toLowerCase();
+      if (key === "l") {
+        e.preventDefault();
+        setBasemapMode((m) => (m === "luchtfoto" ? "brt" : "luchtfoto"));
+      } else if (key === "1") {
+        e.preventDefault();
+        setColorMetric("koopsom");
+      } else if (key === "2") {
+        e.preventDefault();
+        setColorMetric("per_m2_woon");
+      } else if (key === "3") {
+        e.preventDefault();
+        setColorMetric("per_m2_perceel");
+      } else if (e.key === "Escape" && activeAreaCode) {
+        setActiveAreaCode(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [setBasemapMode, setColorMetric, activeAreaCode, setActiveAreaCode]);
 
   const { data: account } = useAccountQuery();
   const { data: portfolioData, isLoading: isPortfolioLoading } =
@@ -110,7 +201,9 @@ export function PortfolioDashboard() {
   const { data: viewportData } = useViewportParcelsQuery(viewportBBox);
   const { data: followedAreasData } = useFollowedAreasQuery();
 
+  const followMutation = useFollowParcelsMutation();
   const unfollowMutation = useUnfollowParcelsMutation();
+  const followAreaMutation = useFollowAreaMutation();
   const unfollowAreaMutation = useUnfollowAreaMutation();
   const bulkUnlockMutation = useBulkUnlockMutation();
 
@@ -252,7 +345,7 @@ export function PortfolioDashboard() {
   const handleUnlockItems = React.useCallback(
     (items: PortfolioParcelItem[]) => {
       if (items.length === 0) return;
-      setFeedback(null);
+      showFeedback(null);
       if (items.length === 1) {
         setUnlockingCode(items[0].kadastraleAanduiding);
       }
@@ -269,13 +362,13 @@ export function PortfolioDashboard() {
         })),
         {
           onSuccess: (res) => {
-            setFeedback({
+            showFeedback({
               type: "success",
               message: `${res.newlyUnlockedCount} koopsom(men) ontgrendeld (${res.creditsChargedTotal} cr · saldo ${res.newCreditsBalance} cr).`,
             });
           },
           onError: (err) => {
-            setFeedback({ type: "error", message: err.message });
+            showFeedback({ type: "error", message: err.message });
           },
           onSettled: () => {
             setUnlockingCode(null);
@@ -283,12 +376,12 @@ export function PortfolioDashboard() {
         }
       );
     },
-    [bulkUnlockMutation]
+    [bulkUnlockMutation, showFeedback]
   );
 
   const handleUnlockPrioritizedParcel = React.useCallback(
     (parcel: PrioritizedAreaParcel) => {
-      setFeedback(null);
+      showFeedback(null);
       setUnlockingCode(parcel.kadastraleAanduiding);
       const mercator = lngLatToWebMercator(
         parcel.centroidLngLat[0],
@@ -309,13 +402,13 @@ export function PortfolioDashboard() {
         ],
         {
           onSuccess: (res) => {
-            setFeedback({
+            showFeedback({
               type: "success",
               message: `Koopsom voor ${parcel.bagAdres} ontgrendeld (${res.creditsChargedTotal} cr · saldo ${res.newCreditsBalance} cr).`,
             });
           },
           onError: (err) => {
-            setFeedback({ type: "error", message: err.message });
+            showFeedback({ type: "error", message: err.message });
           },
           onSettled: () => {
             setUnlockingCode(null);
@@ -323,34 +416,94 @@ export function PortfolioDashboard() {
         }
       );
     },
-    [bulkUnlockMutation]
+    [bulkUnlockMutation, showFeedback]
   );
 
   const handleUnfollow = React.useCallback(
     (code: string) => {
-      setFeedback(null);
+      const removed = allParcels.find((p) => p.kadastraleAanduiding === code);
+      showFeedback(null);
       unfollowMutation.mutate([code], {
-        onError: (err) => setFeedback({ type: "error", message: err.message }),
+        onSuccess: () => {
+          if (removed) {
+            showFeedback({
+              type: "success",
+              message: `${removed.bagAdres ?? code} niet meer gevolgd.`,
+              actionLabel: "Ongedaan maken",
+              onAction: () => {
+                showFeedback(null);
+                followMutation.mutate([
+                  {
+                    kadastraleAanduiding: removed.kadastraleAanduiding,
+                    bagAdres: removed.bagAdres,
+                    postcode: removed.postcode,
+                    huisnummer: removed.huisnummer,
+                    perceelOppervlakteM2: removed.perceelOppervlakteM2,
+                    woonOppervlakteM2: removed.woonOppervlakteM2,
+                    centroidMercator: removed.centroidMercator,
+                    centroidLngLat: removed.centroidLngLat,
+                  },
+                ]);
+              },
+            });
+          }
+        },
+        onError: (err) => showFeedback({ type: "error", message: err.message }),
       });
     },
-    [unfollowMutation]
+    [allParcels, unfollowMutation, followMutation, showFeedback]
   );
 
   const handleUnfollowArea = React.useCallback(
     (areaCode: string) => {
-      setFeedback(null);
+      const removedArea = followedAreas.find((a) => a.areaCode === areaCode);
+      showFeedback(null);
       if (activeAreaCode === areaCode) setActiveAreaCode(null);
       unfollowAreaMutation.mutate(areaCode, {
-        onError: (err) => setFeedback({ type: "error", message: err.message }),
+        onSuccess: () => {
+          if (removedArea) {
+            showFeedback({
+              type: "success",
+              message: `${removedArea.name} niet meer gevolgd.`,
+              actionLabel: "Ongedaan maken",
+              onAction: () => {
+                showFeedback(null);
+                followAreaMutation.mutate({
+                  areaCode: removedArea.areaCode,
+                  level: removedArea.level,
+                  name: removedArea.name,
+                  subtitle: removedArea.subtitle,
+                  parentCode: removedArea.parentCode,
+                  parentName: removedArea.parentName,
+                  gemeenteCode: removedArea.gemeenteCode,
+                  gemeenteName: removedArea.gemeenteName,
+                  breadcrumbs: [],
+                  centroidLngLat: removedArea.centroidLngLat,
+                  bbox: removedArea.bbox,
+                  geometry: removedArea.geometry,
+                  stats: removedArea.stats,
+                });
+              },
+            });
+          }
+        },
+        onError: (err) => showFeedback({ type: "error", message: err.message }),
       });
     },
-    [activeAreaCode, unfollowAreaMutation]
+    [
+      followedAreas,
+      activeAreaCode,
+      setActiveAreaCode,
+      unfollowAreaMutation,
+      followAreaMutation,
+      showFeedback,
+    ]
   );
 
   const handleExportCsv = React.useCallback(() => {
-    setFeedback(null);
+    showFeedback(null);
     if (account && !account.canExportCsv) {
-      setFeedback({
+      showFeedback({
         type: "error",
         message: "CSV-export is exclusief beschikbaar met een Pro-abonnement.",
       });
@@ -362,7 +515,7 @@ export function PortfolioDashboard() {
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
-  }, [account]);
+  }, [account, showFeedback]);
 
   const handleFocusParcel = React.useCallback((parcel: PortfolioParcelItem) => {
     setFocusedCode(parcel.kadastraleAanduiding);
@@ -389,7 +542,7 @@ export function PortfolioDashboard() {
       left: 32,
       right: 32,
     });
-  }, []);
+  }, [setActiveAreaCode]);
 
   const isEmpty = filteredAreas.length === 0 && filteredParcels.length === 0;
 
@@ -491,8 +644,10 @@ export function PortfolioDashboard() {
                 <FeedbackBanner
                   type={feedback.type}
                   message={feedback.message}
+                  actionLabel={feedback.actionLabel}
+                  onAction={feedback.onAction}
                   variant="inline"
-                  onDismiss={() => setFeedback(null)}
+                  onDismiss={() => showFeedback(null)}
                 />
               )}
 
@@ -545,6 +700,8 @@ export function PortfolioDashboard() {
                 <SearchInput
                   value={searchQuery}
                   onChange={setSearchQuery}
+                  inputRef={searchInputRef}
+                  shortcutHint="/"
                   placeholder="Zoek stad, wijk, postcode of adres..."
                   className="lg:mt-3"
                 />
@@ -602,8 +759,10 @@ export function PortfolioDashboard() {
                 <FeedbackBanner
                   type={feedback.type}
                   message={feedback.message}
+                  actionLabel={feedback.actionLabel}
+                  onAction={feedback.onAction}
                   variant="inline"
-                  onDismiss={() => setFeedback(null)}
+                  onDismiss={() => showFeedback(null)}
                 />
               )}
 
@@ -922,6 +1081,7 @@ export function PortfolioDashboard() {
                 setBasemapMode((m) => (m === "luchtfoto" ? "brt" : "luchtfoto"))
               }
               aria-pressed={basemapMode === "luchtfoto"}
+              title="Wissel tussen kaart en luchtfoto (sneltoets: L)"
               className={cn(
                 "pointer-events-auto flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium shadow-[0_4px_20px_rgba(15,23,42,0.08)] backdrop-blur-md transition-all cursor-pointer",
                 basemapMode === "luchtfoto"
