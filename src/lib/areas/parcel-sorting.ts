@@ -32,6 +32,12 @@ export interface PrioritizedAreaParcel {
   huisnummer: string | null;
   perceelOppervlakteM2: number | null;
   woonOppervlakteM2: number | null;
+  bouwjaar?: number | null;
+  gebruiksdoel?: string | null;
+  woningtype?: string | null;
+  energielabel?: string | null;
+  energielabelGeldigTot?: string | null;
+  omschrijving?: string | null;
   centroidLngLat: [number, number];
   tier: AreaParcelTier;
   isFollowed: boolean;
@@ -249,6 +255,12 @@ export function buildPrioritizedAreaParcels(params: {
         ephem?.woonOppervlakteM2 ??
         disc?.woonOppervlakteM2 ??
         null,
+      bouwjaar: p.bouwjaar ?? null,
+      gebruiksdoel: p.gebruiksdoel ?? null,
+      woningtype: p.woningtype ?? null,
+      energielabel: p.energielabel ?? null,
+      energielabelGeldigTot: p.energielabelGeldigTot ?? null,
+      omschrijving: p.omschrijving ?? null,
       centroidLngLat: p.centroidLngLat,
       tier: classify({ unlockedKoopsomCents, hasUnreadMutation }),
       isFollowed: p.isFollowed,
@@ -296,6 +308,12 @@ export function buildPrioritizedAreaParcels(params: {
         ephem?.woonOppervlakteM2 ??
         d.woonOppervlakteM2 ??
         null,
+      bouwjaar: existingPortfolio?.bouwjaar ?? null,
+      gebruiksdoel: existingPortfolio?.gebruiksdoel ?? null,
+      woningtype: existingPortfolio?.woningtype ?? null,
+      energielabel: existingPortfolio?.energielabel ?? null,
+      energielabelGeldigTot: existingPortfolio?.energielabelGeldigTot ?? null,
+      omschrijving: existingPortfolio?.omschrijving ?? null,
       centroidLngLat: d.centroidLngLat,
       tier: classify({ unlockedKoopsomCents, hasUnreadMutation }),
       isFollowed: existingPortfolio?.isFollowed ?? false,

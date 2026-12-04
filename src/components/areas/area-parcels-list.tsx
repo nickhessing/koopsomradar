@@ -18,7 +18,12 @@ import {
   useUnlockAreaBundleMutation,
 } from "@/hooks/use-areas";
 import { useAccountQuery } from "@/hooks/use-portfolio";
-import { SearchInput, StatusDot } from "@/components/ui";
+import {
+  EnergyLabelBadge,
+  ParcelDetailCard,
+  SearchInput,
+  StatusDot,
+} from "@/components/ui";
 import {
   cn,
   computeEuroPerM2,
@@ -390,7 +395,7 @@ export function AreaParcelsList({
                         className={cn(
                           "px-4 py-3 transition-colors",
                           isActive
-                            ? "bg-slate-50"
+                            ? "bg-violet-50/75 shadow-[inset_3px_0_0_#7c3aed]"
                             : parcel.tier === "bought_mutation" ||
                                 parcel.tier === "mutation"
                               ? "bg-amber-50/25 hover:bg-amber-50/50"
@@ -398,7 +403,7 @@ export function AreaParcelsList({
                         )}
                       >
                         <div className="flex items-start justify-between gap-2.5">
-                          {/* Klik op perceelnaam: vlieg naar perceel & toon details */}
+                          {/* Klik op perceelnaam: vlieg naar perceel, speel spotlight & toon details */}
                           <button
                             type="button"
                             onClick={() => {
@@ -423,6 +428,10 @@ export function AreaParcelsList({
                               <span className="truncate text-[13px] font-medium text-slate-900">
                                 {parcel.bagAdres}
                               </span>
+                              <EnergyLabelBadge
+                                label={parcel.energielabel}
+                                validUntil={parcel.energielabelGeldigTot}
+                              />
                             </div>
 
                             <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4 text-[11px] text-slate-400">
@@ -540,115 +549,54 @@ export function AreaParcelsList({
                           </div>
                         </div>
 
-                        {/* Uitgeklapte perceeldetails na klikken op perceelnaam */}
+                        {/* Uitgeklapte volledige perceeldetails + Google Maps Vooraanzicht iframe */}
                         {isActive && (
-                          <div className="mt-2 ml-4 space-y-1.5 rounded-xl border border-slate-200/70 bg-white px-3 py-2 text-[11px] text-slate-600">
-                            {(parcel.perceelOppervlakteM2 ||
-                              parcel.woonOppervlakteM2) && (
-                              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[10.5px] text-slate-500 tabular-nums">
-                                {parcel.perceelOppervlakteM2 ? (
-                                  <span>
-                                    Perceel:{" "}
-                                    <strong className="text-slate-800">
-                                      {formatAreaM2(parcel.perceelOppervlakteM2)}
-                                    </strong>
-                                    {parcel.unlockedKoopsomCents != null &&
-                                      ` (${formatEuroPerM2(
-                                        computeEuroPerM2(
-                                          parcel.unlockedKoopsomCents,
-                                          parcel.perceelOppervlakteM2
-                                        )
-                                      )})`}
-                                  </span>
-                                ) : null}
-                                {parcel.woonOppervlakteM2 ? (
-                                  <span>
-                                    Binnen:{" "}
-                                    <strong className="text-slate-800">
-                                      {formatAreaM2(parcel.woonOppervlakteM2)}
-                                    </strong>
-                                    {parcel.unlockedKoopsomCents != null &&
-                                      ` (${formatEuroPerM2(
-                                        computeEuroPerM2(
-                                          parcel.unlockedKoopsomCents,
-                                          parcel.woonOppervlakteM2
-                                        )
-                                      )})`}
-                                  </span>
-                                ) : null}
-                              </div>
-                            )}
-                            {parcel.tier === "bought_mutation" && (
-                              <p className="leading-relaxed">
-                                Eerder gekocht voor{" "}
-                                <strong className="font-mono text-emerald-700">
-                                  {parcel.unlockedKoopsomCents != null
-                                    ? formatEuroFromCents(
-                                        parcel.unlockedKoopsomCents
-                                      )
-                                    : "—"}
-                                </strong>
-                                {parcel.unlockedTransactiedatum
-                                  ? ` (${formatDutchDate(parcel.unlockedTransactiedatum)})`
-                                  : ""}
-                                . Er is een nieuwe verkooptransactie geregistreerd op{" "}
-                                <strong className="text-amber-800">
-                                  {formatDutchDate(
-                                    parcel.latestTransactiedatum ??
-                                      parcel.actualiteitRechtensituatie
-                                  )}
-                                </strong>
-                                .
-                              </p>
-                            )}
-                            {parcel.tier === "bought" && (
-                              <p className="leading-relaxed">
-                                Laatst ontgrendelde koopsom:{" "}
-                                <strong className="font-mono text-emerald-700">
-                                  {parcel.unlockedKoopsomCents != null
-                                    ? formatEuroFromCents(
-                                        parcel.unlockedKoopsomCents
-                                      )
-                                    : "—"}
-                                </strong>
-                                {parcel.unlockedTransactiedatum
-                                  ? ` op ${formatDutchDate(parcel.unlockedTransactiedatum)}`
-                                  : ""}
-                                . Geen nieuwe mutaties bekend.
-                              </p>
-                            )}
-                            {parcel.tier === "mutation" && (
-                              <p className="leading-relaxed">
-                                Nieuwe verkooptransactie geregistreerd op{" "}
-                                <strong className="text-amber-800">
-                                  {formatDutchDate(
-                                    parcel.latestTransactiedatum ??
-                                      parcel.actualiteitRechtensituatie
-                                  )}
-                                </strong>
-                                . Haal direct de actuele koopsom op voor 1 credit.
-                              </p>
-                            )}
-                            {parcel.tier === "area_parcel" && (
-                              <p className="leading-relaxed">
-                                Kadastraal perceel{" "}
-                                <span className="font-mono text-slate-800">
-                                  {parcel.kadastraleAanduiding}
-                                </span>{" "}
-                                in {area.name}
-                                {parcel.latestTransactiedatum ? (
+                          <div className="mt-2.5">
+                            <ParcelDetailCard
+                              kadastraleAanduiding={parcel.kadastraleAanduiding}
+                              bagAdres={parcel.bagAdres}
+                              centroidLngLat={parcel.centroidLngLat}
+                              perceelOppervlakteM2={parcel.perceelOppervlakteM2}
+                              woonOppervlakteM2={parcel.woonOppervlakteM2}
+                              bouwjaar={parcel.bouwjaar}
+                              gebruiksdoel={parcel.gebruiksdoel}
+                              woningtype={parcel.woningtype}
+                              energielabel={parcel.energielabel}
+                              energielabelGeldigTot={parcel.energielabelGeldigTot}
+                              omschrijving={parcel.omschrijving}
+                              unlockedKoopsomCents={parcel.unlockedKoopsomCents}
+                              unlockedTransactiedatum={
+                                parcel.unlockedTransactiedatum
+                              }
+                              latestTransactiedatum={parcel.latestTransactiedatum}
+                              hasUnreadMutation={parcel.hasUnreadMutation}
+                              streetViewHeightClass="h-[168px]"
+                              statusNote={
+                                parcel.tier === "bought_mutation" ? (
                                   <>
-                                    {" · "}laatste transactie op{" "}
-                                    <strong className="text-slate-900">
+                                    Nieuwe verkooptransactie geregistreerd op{" "}
+                                    <strong>
                                       {formatDutchDate(
-                                        parcel.latestTransactiedatum
+                                        parcel.latestTransactiedatum ??
+                                          parcel.actualiteitRechtensituatie
                                       )}
                                     </strong>
+                                    . Ontgrendel de actuele koopsom voor 1 credit.
                                   </>
-                                ) : null}
-                                . Koop direct de meest recente koopsom voor 1 credit.
-                              </p>
-                            )}
+                                ) : parcel.tier === "mutation" ? (
+                                  <>
+                                    Nieuwe verkooptransactie geregistreerd op{" "}
+                                    <strong>
+                                      {formatDutchDate(
+                                        parcel.latestTransactiedatum ??
+                                          parcel.actualiteitRechtensituatie
+                                      )}
+                                    </strong>
+                                    . Haal direct de actuele koopsom op voor 1 credit.
+                                  </>
+                                ) : undefined
+                              }
+                            />
                           </div>
                         )}
                       </li>

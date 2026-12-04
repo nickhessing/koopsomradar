@@ -29,18 +29,21 @@ import {
   PLAYBACK_POP_LAYER_IDS,
   PRICE_COLOR_METRIC_META,
   PRICE_LEGEND_GRADIENT,
+  SPOTLIGHT_BEACON_LAYER_IDS,
   computeDynamicPriceScale,
   computeMetricValueEuro,
   ensureAreaOverlayLayers,
   ensureBrkCadastralLayers,
   ensureOverviewLayers,
   ensurePlaybackPopLayers,
+  ensureSpotlightBeaconLayers,
   loadBasemapStyle,
   parseBrkParcelFeature,
   syncAreaOverlays,
   syncOverviewPoints,
   syncParcelSelectionLayers,
   syncPlaybackPopPoints,
+  syncSpotlightTarget,
   type BasemapMode,
   type InteractionMode,
   type MapAreaOverlayItem,
@@ -48,6 +51,7 @@ import {
   type ParcelLayerVisualState,
   type PlaybackPopPoint,
   type PriceColorMetric,
+  type SpotlightTarget,
 } from "@/lib/pdok/map-config";
 import type { SelectedParcel } from "@/lib/pdok/types";
 import type { PortfolioParcelItem, ViewportBBox3857 } from "@/lib/data/types";
@@ -71,6 +75,10 @@ import { EnergyLabelBadge } from "@/components/ui";
 
 export interface CadastralMapHandle {
   flyTo: (center: [number, number], zoom?: number) => void;
+  /** Vliegt optioneel naar een perceel en speelt een korte UX-spotlight animatie (oplichtend perceel + sonargolf + kort label) af */
+  spotlightParcel: (
+    target: SpotlightTarget & { fly?: boolean; zoom?: number }
+  ) => void;
   fitBounds: (
     bbox: [number, number, number, number],
     padding?: { top: number; bottom: number; left: number; right: number }
@@ -101,6 +109,7 @@ interface CadastralMapProps {
   colorMetric?: PriceColorMetric;
   onColorMetricChange?: (metric: PriceColorMetric) => void;
   onToggleParcel?: (parcel: SelectedParcel, durationMs: number) => void;
+  onClickOverviewParcel?: (kadastraleAanduiding: string) => void;
   onSelectParcelsBatch?: (parcels: SelectedParcel[], durationMs: number) => void;
   onOneClickUnlockMutation?: (parcel: PortfolioParcelItem) => void;
   onViewportChange?: (bbox: ViewportBBox3857) => void;
@@ -174,6 +183,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       colorMetric: controlledColorMetric,
       onColorMetricChange,
       onToggleParcel,
+      onClickOverviewParcel,
       onSelectParcelsBatch,
       onOneClickUnlockMutation,
       onViewportChange,
@@ -325,6 +335,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     const mutationParcelsRef = React.useRef(mutationParcels);
     const portfolioLookupRef = React.useRef(portfolioLookup);
     const onToggleParcelRef = React.useRef(onToggleParcel);
+    const onClickOverviewParcelRef = React.useRef(onClickOverviewParcel);
     const onSelectParcelsBatchRef = React.useRef(onSelectParcelsBatch);
     const onOneClickUnlockMutationRef = React.useRef(onOneClickUnlockMutation);
     const onViewportChangeRef = React.useRef(onViewportChange);
@@ -339,6 +350,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     mutationParcelsRef.current = mutationParcels;
     portfolioLookupRef.current = portfolioLookup;
     onToggleParcelRef.current = onToggleParcel;
+    onClickOverviewParcelRef.current = onClickOverviewParcel;
     onSelectParcelsBatchRef.current = onSelectParcelsBatch;
     onOneClickUnlockMutationRef.current = onOneClickUnlockMutation;
     onViewportChangeRef.current = onViewportChange;
@@ -357,6 +369,9 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     const boxStartRef = React.useRef<{ x: number; y: number } | null>(null);
     const suppressNextClickRef = React.useRef<boolean>(false);
     const noticeTimerRef = React.useRef<number | null>(null);
+    const activeSpotlightRef = React.useRef<SpotlightTarget | null>(null);
+    const spotlightRafRef = React.useRef<number | null>(null);
+    const spotlightTimerRef = React.useRef<number | null>(null);
 
     const showUtilityNotice = React.useCallback((msg: string) => {
       setUtilityNotice(msg);
@@ -372,6 +387,12 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       return () => {
         if (noticeTimerRef.current !== null) {
           window.clearTimeout(noticeTimerRef.current);
+        }
+        if (spotlightRafRef.current !== null) {
+          window.cancelAnimationFrame(spotlightRafRef.current);
+        }
+        if (spotlightTimerRef.current !== null) {
+          window.clearTimeout(spotlightTimerRef.current);
         }
       };
     }, []);
@@ -499,49 +520,333 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       }
     }, [showUtilityNotice]);
 
-    React.useImperativeHandle(ref, () => ({
-      flyTo: (center: [number, number], targetZoom = 17.8) => {
+    const clearSpotlightVisuals = React.useCallback((map: MapLibreMap | null) => {
+      activeSpotlightRef.current = null;
+      if (!map) return;
+      try {
+        syncSpotlightTarget(map, null);
+        if (map.getLayer(BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_GLOW)) {
+          map.setPaintProperty(BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_GLOW, "fill-opacity", 0);
+        }
+        if (map.getLayer(BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_STROKE)) {
+          map.setPaintProperty(BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_STROKE, "line-opacity", 0);
+        }
+        if (map.getLayer(SPOTLIGHT_BEACON_LAYER_IDS.RING_OUTER)) {
+          map.setPaintProperty(SPOTLIGHT_BEACON_LAYER_IDS.RING_OUTER, "circle-opacity", 0);
+          map.setPaintProperty(
+            SPOTLIGHT_BEACON_LAYER_IDS.RING_OUTER,
+            "circle-stroke-opacity",
+            0
+          );
+        }
+        if (map.getLayer(SPOTLIGHT_BEACON_LAYER_IDS.RING_INNER)) {
+          map.setPaintProperty(SPOTLIGHT_BEACON_LAYER_IDS.RING_INNER, "circle-opacity", 0);
+          map.setPaintProperty(
+            SPOTLIGHT_BEACON_LAYER_IDS.RING_INNER,
+            "circle-stroke-opacity",
+            0
+          );
+        }
+        if (map.getLayer(SPOTLIGHT_BEACON_LAYER_IDS.CORE_DOT)) {
+          map.setPaintProperty(SPOTLIGHT_BEACON_LAYER_IDS.CORE_DOT, "circle-opacity", 0);
+          map.setPaintProperty(
+            SPOTLIGHT_BEACON_LAYER_IDS.CORE_DOT,
+            "circle-stroke-opacity",
+            0
+          );
+        }
+        if (map.getLayer(SPOTLIGHT_BEACON_LAYER_IDS.LABEL)) {
+          map.setPaintProperty(SPOTLIGHT_BEACON_LAYER_IDS.LABEL, "text-opacity", 0);
+        }
+      } catch {
+        // Map mogelijk al opgeruimd tijdens unmount
+      }
+    }, []);
+
+    const triggerSpotlight = React.useCallback(
+      (target: SpotlightTarget & { fly?: boolean; zoom?: number }) => {
         const map = mapRef.current;
         if (!map) return;
-        map.flyTo({
-          center,
-          zoom: Math.max(targetZoom, MIN_PARCEL_INTERACTION_ZOOM + 0.4),
-          speed: 1.5,
-          curve: 1.3,
-          essential: true,
-        });
-      },
-      fitBounds: (bbox, padding) => {
-        const map = mapRef.current;
-        if (!map) return;
-        const isMobile =
-          typeof window !== "undefined" && window.innerWidth < 768;
-        const defaultPadding = isMobile
-          ? { top: 76, bottom: 280, left: 24, right: 24 }
-          : { top: 88, bottom: 88, left: 64, right: 390 };
-        map.fitBounds(
-          [
-            [bbox[0], bbox[1]],
-            [bbox[2], bbox[3]],
-          ],
-          {
-            padding: padding ?? defaultPadding,
-            maxZoom: 17.8,
-            duration: 750,
+
+        if (spotlightRafRef.current !== null) {
+          window.cancelAnimationFrame(spotlightRafRef.current);
+          spotlightRafRef.current = null;
+        }
+        if (spotlightTimerRef.current !== null) {
+          window.clearTimeout(spotlightTimerRef.current);
+          spotlightTimerRef.current = null;
+        }
+
+        const shouldFly = target.fly !== false;
+        if (shouldFly) {
+          map.flyTo({
+            center: target.centroidLngLat,
+            zoom: Math.max(target.zoom ?? 18.2, MIN_PARCEL_INTERACTION_ZOOM + 0.4),
+            speed: 1.55,
+            curve: 1.25,
             essential: true,
+          });
+        }
+
+        const normalizedTarget: SpotlightTarget = {
+          code: target.code,
+          centroidLngLat: target.centroidLngLat,
+          label: target.label ?? null,
+          koopsomCents: target.koopsomCents ?? null,
+        };
+        activeSpotlightRef.current = normalizedTarget;
+
+        const applyStaticSpotlight = () => {
+          if (!map.getLayer(SPOTLIGHT_BEACON_LAYER_IDS.CORE_DOT)) return;
+          syncSpotlightTarget(map, normalizedTarget);
+          if (map.getLayer(BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_GLOW)) {
+            map.setPaintProperty(
+              BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_GLOW,
+              "fill-opacity",
+              0.48
+            );
           }
-        );
+          if (map.getLayer(BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_STROKE)) {
+            map.setPaintProperty(
+              BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_STROKE,
+              "line-width",
+              8
+            );
+            map.setPaintProperty(
+              BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_STROKE,
+              "line-opacity",
+              0.88
+            );
+          }
+          if (map.getLayer(SPOTLIGHT_BEACON_LAYER_IDS.CORE_DOT)) {
+            map.setPaintProperty(
+              SPOTLIGHT_BEACON_LAYER_IDS.CORE_DOT,
+              "circle-opacity",
+              1
+            );
+            map.setPaintProperty(
+              SPOTLIGHT_BEACON_LAYER_IDS.CORE_DOT,
+              "circle-stroke-opacity",
+              1
+            );
+          }
+          if (map.getLayer(SPOTLIGHT_BEACON_LAYER_IDS.LABEL)) {
+            map.setPaintProperty(
+              SPOTLIGHT_BEACON_LAYER_IDS.LABEL,
+              "text-opacity",
+              1
+            );
+          }
+        };
+
+        const prefersReducedMotion =
+          typeof window !== "undefined" &&
+          window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+        if (prefersReducedMotion) {
+          applyStaticSpotlight();
+          spotlightTimerRef.current = window.setTimeout(() => {
+            clearSpotlightVisuals(mapRef.current);
+          }, 1500);
+          return;
+        }
+
+        const TOTAL_DURATION_MS = 2300;
+        const PULSE_DURATION_MS = 1900;
+        const startTime = performance.now();
+        let initializedOnStyle = false;
+
+        const animateSpotlight = (now: number) => {
+          const activeMap = mapRef.current;
+          if (!activeMap || activeSpotlightRef.current !== normalizedTarget) {
+            return;
+          }
+
+          const elapsed = now - startTime;
+          if (elapsed >= TOTAL_DURATION_MS) {
+            spotlightRafRef.current = null;
+            clearSpotlightVisuals(activeMap);
+            return;
+          }
+
+          if (
+            activeMap.getLayer(SPOTLIGHT_BEACON_LAYER_IDS.RING_OUTER) ||
+            activeMap.getLayer(BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_GLOW)
+          ) {
+            if (!initializedOnStyle) {
+              syncSpotlightTarget(activeMap, normalizedTarget);
+              initializedOnStyle = true;
+            }
+
+            // 1. BRK Polygoon 2-slag lichtgloed (0..1900ms)
+            const pulseT = Math.min(1, elapsed / PULSE_DURATION_MS);
+            const beat1 =
+              pulseT < 0.48
+                ? Math.sin((pulseT / 0.48) * Math.PI)
+                : 0;
+            const beat2 =
+              pulseT >= 0.42
+                ? Math.sin(((pulseT - 0.42) / 0.58) * Math.PI) * 0.72
+                : 0;
+            const glowIntensity = Math.max(beat1, beat2);
+
+            if (activeMap.getLayer(BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_GLOW)) {
+              activeMap.setPaintProperty(
+                BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_GLOW,
+                "fill-opacity",
+                glowIntensity * 0.72
+              );
+            }
+            if (activeMap.getLayer(BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_STROKE)) {
+              activeMap.setPaintProperty(
+                BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_STROKE,
+                "line-width",
+                4.5 + glowIntensity * 8.5
+              );
+              activeMap.setPaintProperty(
+                BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_STROKE,
+                "line-opacity",
+                glowIntensity * 0.92
+              );
+            }
+
+            // 2. Dubbele uitdijende sonar-golven rond het perceelmiddelpunt (zichtbaar op ALLE zoomniveaus)
+            const wave1 = (elapsed % 950) / 950;
+            const wave1Eased = 1 - (1 - wave1) * (1 - wave1);
+            const wave1Envelope = elapsed < PULSE_DURATION_MS ? 1 - pulseT * 0.35 : 0;
+
+            const wave2Elapsed = Math.max(0, elapsed - 340);
+            const wave2 = (wave2Elapsed % 950) / 950;
+            const wave2Eased = 1 - (1 - wave2) * (1 - wave2);
+            const wave2Envelope =
+              elapsed >= 340 && elapsed < PULSE_DURATION_MS
+                ? 1 - pulseT * 0.35
+                : 0;
+
+            if (activeMap.getLayer(SPOTLIGHT_BEACON_LAYER_IDS.RING_OUTER)) {
+              activeMap.setPaintProperty(
+                SPOTLIGHT_BEACON_LAYER_IDS.RING_OUTER,
+                "circle-radius",
+                10 + wave1Eased * 48
+              );
+              activeMap.setPaintProperty(
+                SPOTLIGHT_BEACON_LAYER_IDS.RING_OUTER,
+                "circle-opacity",
+                (1 - wave1Eased) * 0.28 * wave1Envelope
+              );
+              activeMap.setPaintProperty(
+                SPOTLIGHT_BEACON_LAYER_IDS.RING_OUTER,
+                "circle-stroke-opacity",
+                (1 - wave1Eased) * 0.9 * wave1Envelope
+              );
+            }
+
+            if (activeMap.getLayer(SPOTLIGHT_BEACON_LAYER_IDS.RING_INNER)) {
+              activeMap.setPaintProperty(
+                SPOTLIGHT_BEACON_LAYER_IDS.RING_INNER,
+                "circle-radius",
+                8 + wave2Eased * 36
+              );
+              activeMap.setPaintProperty(
+                SPOTLIGHT_BEACON_LAYER_IDS.RING_INNER,
+                "circle-opacity",
+                (1 - wave2Eased) * 0.34 * wave2Envelope
+              );
+              activeMap.setPaintProperty(
+                SPOTLIGHT_BEACON_LAYER_IDS.RING_INNER,
+                "circle-stroke-opacity",
+                (1 - wave2Eased) * 0.85 * wave2Envelope
+              );
+            }
+
+            // 3. Ankerpunt & zwevend adreslabel (blijft scherp t/m 1750ms, fadet vloeiend uit t/m 2300ms)
+            const fadeOut =
+              elapsed < 1750
+                ? Math.min(1, elapsed / 140)
+                : Math.max(0, 1 - (elapsed - 1750) / 550);
+
+            if (activeMap.getLayer(SPOTLIGHT_BEACON_LAYER_IDS.CORE_DOT)) {
+              activeMap.setPaintProperty(
+                SPOTLIGHT_BEACON_LAYER_IDS.CORE_DOT,
+                "circle-radius",
+                6 + glowIntensity * 2.5
+              );
+              activeMap.setPaintProperty(
+                SPOTLIGHT_BEACON_LAYER_IDS.CORE_DOT,
+                "circle-opacity",
+                fadeOut * 0.95
+              );
+              activeMap.setPaintProperty(
+                SPOTLIGHT_BEACON_LAYER_IDS.CORE_DOT,
+                "circle-stroke-opacity",
+                fadeOut
+              );
+            }
+            if (activeMap.getLayer(SPOTLIGHT_BEACON_LAYER_IDS.LABEL)) {
+              activeMap.setPaintProperty(
+                SPOTLIGHT_BEACON_LAYER_IDS.LABEL,
+                "text-opacity",
+                fadeOut
+              );
+            }
+          }
+
+          spotlightRafRef.current = window.requestAnimationFrame(animateSpotlight);
+        };
+
+        spotlightRafRef.current = window.requestAnimationFrame(animateSpotlight);
       },
-      zoomToParcelLevel: () => {
-        const map = mapRef.current;
-        if (!map) return;
-        map.easeTo({
-          zoom: 17.4,
-          duration: 550,
-          essential: true,
-        });
-      },
-    }));
+      [clearSpotlightVisuals]
+    );
+
+    React.useImperativeHandle(
+      ref,
+      () => ({
+        flyTo: (center: [number, number], targetZoom = 17.8) => {
+          const map = mapRef.current;
+          if (!map) return;
+          map.flyTo({
+            center,
+            zoom: Math.max(targetZoom, MIN_PARCEL_INTERACTION_ZOOM + 0.4),
+            speed: 1.5,
+            curve: 1.3,
+            essential: true,
+          });
+        },
+        spotlightParcel: triggerSpotlight,
+        fitBounds: (bbox, padding) => {
+          const map = mapRef.current;
+          if (!map) return;
+          const isMobile =
+            typeof window !== "undefined" && window.innerWidth < 768;
+          const defaultPadding = isMobile
+            ? { top: 76, bottom: 280, left: 24, right: 24 }
+            : { top: 88, bottom: 88, left: 64, right: 390 };
+          map.fitBounds(
+            [
+              [bbox[0], bbox[1]],
+              [bbox[2], bbox[3]],
+            ],
+            {
+              padding: padding ?? defaultPadding,
+              maxZoom: 17.8,
+              duration: 750,
+              essential: true,
+            }
+          );
+        },
+        zoomToParcelLevel: () => {
+          const map = mapRef.current;
+          if (!map) return;
+          map.easeTo({
+            zoom: 17.4,
+            duration: 550,
+            essential: true,
+          });
+        },
+      }),
+      [triggerSpotlight]
+    );
 
     // Initialiseer MapLibre GL JS (EPSG:3857) eenmalig
     React.useEffect(() => {
@@ -643,6 +948,11 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               map,
               basemapModeRef.current,
               playbackPopPointsRef.current
+            );
+            ensureSpotlightBeaconLayers(
+              map,
+              basemapModeRef.current,
+              activeSpotlightRef.current
             );
             setIsStyleLoading(false);
             syncViewportBounds();
@@ -771,6 +1081,11 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
           map.on("click", OVERVIEW_LAYER_IDS.POINT_CIRCLE, (e) => {
             const feature = e.features?.[0];
             if (!feature) return;
+            const code = String(feature.properties?.kadastraleAanduiding ?? "");
+            if (code && onClickOverviewParcelRef.current) {
+              onClickOverviewParcelRef.current(code);
+              return;
+            }
             const coords =
               feature.geometry.type === "Point"
                 ? (feature.geometry.coordinates as [number, number])

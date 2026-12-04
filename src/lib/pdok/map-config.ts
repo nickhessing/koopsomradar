@@ -35,14 +35,25 @@ export const OVERVIEW_SOURCE_ID = "koopsom-overview-points";
 export const BRK_LAYER_IDS = {
   PERCEEL_FILL: "brk-perceel-fill",
   PERCEEL_MUTATION_PULSE: "brk-perceel-mutation-pulse",
+  PERCEEL_SPOTLIGHT_GLOW: "brk-perceel-spotlight-glow",
   PAND_LINE: "brk-pand-line",
   GRENS_VOORLOPIG: "brk-grens-voorlopig",
   GRENS_DEFINITIEF: "brk-grens-definitief",
   PERCEEL_SELECTED_OUTLINE: "brk-perceel-selected-outline",
   PERCEEL_ACTIVE_SELECTION_HALO: "brk-perceel-active-selection-halo",
   PERCEEL_ACTIVE_SELECTION_OUTLINE: "brk-perceel-active-selection-outline",
+  PERCEEL_SPOTLIGHT_STROKE: "brk-perceel-spotlight-stroke",
   PERCEEL_MUTATION_PULSE_OUTLINE: "brk-perceel-mutation-pulse-outline",
   PERCEEL_LABEL: "brk-perceel-label",
+} as const;
+
+export const SPOTLIGHT_BEACON_SOURCE_ID = "koopsom-spotlight-beacon";
+
+export const SPOTLIGHT_BEACON_LAYER_IDS = {
+  RING_OUTER: "koopsom-spotlight-ring-outer",
+  RING_INNER: "koopsom-spotlight-ring-inner",
+  CORE_DOT: "koopsom-spotlight-core-dot",
+  LABEL: "koopsom-spotlight-label",
 } as const;
 
 export const OVERVIEW_LAYER_IDS = {
@@ -799,6 +810,22 @@ export function ensureBrkCadastralLayers(
     });
   }
 
+  // Korte UX-spotlight laag voor het direct laten oplichten van een aangeklikt perceel uit een lijst
+  if (!map.getLayer(BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_GLOW)) {
+    map.addLayer({
+      id: BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_GLOW,
+      type: "fill",
+      source: BRK_SOURCE_ID,
+      "source-layer": "perceel",
+      minzoom: MIN_PARCEL_INTERACTION_ZOOM,
+      filter: ["==", KADASTRALE_AANDUIDING_EXPR, "__NONE__"],
+      paint: {
+        "fill-color": isAerial ? "#e9d5ff" : "#c084fc",
+        "fill-opacity": 0,
+      },
+    });
+  }
+
   if (!map.getLayer(BRK_LAYER_IDS.PAND_LINE)) {
     map.addLayer({
       id: BRK_LAYER_IDS.PAND_LINE,
@@ -897,6 +924,28 @@ export function ensureBrkCadastralLayers(
       paint: {
         "line-color": isAerial ? "#c084fc" : "#7c3aed",
         "line-width": ["interpolate", ["linear"], ["zoom"], 16, 3.0, 18, 3.8, 20, 4.6],
+      },
+    });
+  }
+
+  // Uitdijende lichtgevende rand tijdens de 1,9s spotlight-animatie
+  if (!map.getLayer(BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_STROKE)) {
+    map.addLayer({
+      id: BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_STROKE,
+      type: "line",
+      source: BRK_SOURCE_ID,
+      "source-layer": "perceel",
+      minzoom: MIN_PARCEL_INTERACTION_ZOOM,
+      filter: ["==", KADASTRALE_AANDUIDING_EXPR, "__NONE__"],
+      layout: {
+        "line-join": "round",
+        "line-cap": "round",
+      },
+      paint: {
+        "line-color": isAerial ? "#e9d5ff" : "#a855f7",
+        "line-width": 6,
+        "line-blur": 4,
+        "line-opacity": 0,
       },
     });
   }
@@ -1761,4 +1810,165 @@ export function syncPlaybackPopPoints(
     src.setData(buildPlaybackPopGeoJson(points));
   }
 }
+
+// =============================================================================
+// UX Spotlight-Beacon (sonar-golven + lichtgevend perceel + tijdelijk label)
+// =============================================================================
+
+export interface SpotlightTarget {
+  code: string;
+  centroidLngLat: [number, number];
+  /** Korte weergavenaam (bijv. straat + huisnummer) voor het tijdelijke callout-label */
+  label?: string | null;
+  /** Optionele koopsom in eurocenten om compact naast het adres te tonen */
+  koopsomCents?: number | null;
+}
+
+function buildSpotlightBeaconGeoJson(
+  target: SpotlightTarget | null
+): GeoJSON.FeatureCollection<GeoJSON.Point> {
+  if (!target) {
+    return { type: "FeatureCollection", features: [] };
+  }
+  const shortName =
+    (target.label ?? target.code).split(",")[0]?.trim() || target.code;
+  const priceSuffix =
+    target.koopsomCents != null && target.koopsomCents > 0
+      ? ` · ${formatCompactEuro(target.koopsomCents / 100)}`
+      : "";
+
+  return {
+    type: "FeatureCollection",
+    features: [
+      {
+        type: "Feature",
+        geometry: {
+          type: "Point",
+          coordinates: target.centroidLngLat,
+        },
+        properties: {
+          code: target.code,
+          displayLabel: `${shortName}${priceSuffix}`,
+        },
+      },
+    ],
+  };
+}
+
+export function ensureSpotlightBeaconLayers(
+  map: MapLibreMap,
+  basemapMode: BasemapMode,
+  target: SpotlightTarget | null = null
+) {
+  const isAerial = basemapMode === "luchtfoto";
+  const data = buildSpotlightBeaconGeoJson(target);
+
+  if (!map.getSource(SPOTLIGHT_BEACON_SOURCE_ID)) {
+    map.addSource(SPOTLIGHT_BEACON_SOURCE_ID, {
+      type: "geojson",
+      data,
+    });
+  } else {
+    const src = map.getSource(SPOTLIGHT_BEACON_SOURCE_ID) as
+      | GeoJSONSource
+      | undefined;
+    src?.setData(data);
+  }
+
+  if (!map.getLayer(SPOTLIGHT_BEACON_LAYER_IDS.RING_OUTER)) {
+    map.addLayer({
+      id: SPOTLIGHT_BEACON_LAYER_IDS.RING_OUTER,
+      type: "circle",
+      source: SPOTLIGHT_BEACON_SOURCE_ID,
+      paint: {
+        "circle-radius": 14,
+        "circle-color": isAerial ? "#c084fc" : "#8b5cf6",
+        "circle-opacity": 0,
+        "circle-stroke-width": 2.5,
+        "circle-stroke-color": isAerial ? "#e9d5ff" : "#7c3aed",
+        "circle-stroke-opacity": 0,
+      },
+    });
+  }
+
+  if (!map.getLayer(SPOTLIGHT_BEACON_LAYER_IDS.RING_INNER)) {
+    map.addLayer({
+      id: SPOTLIGHT_BEACON_LAYER_IDS.RING_INNER,
+      type: "circle",
+      source: SPOTLIGHT_BEACON_SOURCE_ID,
+      paint: {
+        "circle-radius": 10,
+        "circle-color": isAerial ? "#d8b4fe" : "#a855f7",
+        "circle-opacity": 0,
+        "circle-stroke-width": 2,
+        "circle-stroke-color": isAerial ? "#ffffff" : "#7c3aed",
+        "circle-stroke-opacity": 0,
+      },
+    });
+  }
+
+  if (!map.getLayer(SPOTLIGHT_BEACON_LAYER_IDS.CORE_DOT)) {
+    map.addLayer({
+      id: SPOTLIGHT_BEACON_LAYER_IDS.CORE_DOT,
+      type: "circle",
+      source: SPOTLIGHT_BEACON_SOURCE_ID,
+      paint: {
+        "circle-radius": 6.5,
+        "circle-color": isAerial ? "#c084fc" : "#7c3aed",
+        "circle-opacity": 0,
+        "circle-stroke-width": 2.5,
+        "circle-stroke-color": "#ffffff",
+        "circle-stroke-opacity": 0,
+      },
+    });
+  }
+
+  if (!map.getLayer(SPOTLIGHT_BEACON_LAYER_IDS.LABEL)) {
+    map.addLayer({
+      id: SPOTLIGHT_BEACON_LAYER_IDS.LABEL,
+      type: "symbol",
+      source: SPOTLIGHT_BEACON_SOURCE_ID,
+      layout: {
+        "text-field": ["get", "displayLabel"],
+        "text-font": ["Liberation Sans Bold"],
+        "text-size": 13,
+        "text-offset": [0, -1.7],
+        "text-anchor": "bottom",
+        "text-allow-overlap": true,
+      },
+      paint: {
+        "text-color": isAerial ? "#ffffff" : "#1e1b4b",
+        "text-halo-color": isAerial
+          ? "rgba(15, 23, 42, 0.96)"
+          : "rgba(255, 255, 255, 1)",
+        "text-halo-width": 3.2,
+        "text-opacity": 0,
+      },
+    });
+  }
+}
+
+export function syncSpotlightTarget(
+  map: MapLibreMap,
+  target: SpotlightTarget | null
+) {
+  const filter: ExpressionSpecification = target
+    ? ["==", KADASTRALE_AANDUIDING_EXPR, target.code]
+    : ["==", KADASTRALE_AANDUIDING_EXPR, "__NONE__"];
+
+  if (map.getLayer(BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_GLOW)) {
+    map.setFilter(BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_GLOW, filter);
+  }
+  if (map.getLayer(BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_STROKE)) {
+    map.setFilter(BRK_LAYER_IDS.PERCEEL_SPOTLIGHT_STROKE, filter);
+  }
+
+  const src = map.getSource(SPOTLIGHT_BEACON_SOURCE_ID) as
+    | GeoJSONSource
+    | undefined;
+  if (src && typeof src.setData === "function") {
+    src.setData(buildSpotlightBeaconGeoJson(target));
+  }
+}
+
 

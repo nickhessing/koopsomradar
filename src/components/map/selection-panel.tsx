@@ -6,6 +6,8 @@ import {
   Bell,
   BellRing,
   Check,
+  ChevronDown,
+  ChevronUp,
   Loader2,
   Lock,
   LockOpen,
@@ -15,6 +17,7 @@ import {
 import type { PdokLookupDoc, SelectedParcel } from "@/lib/pdok/types";
 import type { PortfolioParcelItem } from "@/lib/data/types";
 import {
+  cn,
   computeEuroPerM2,
   formatAreaM2,
   formatDutchDate,
@@ -26,6 +29,7 @@ import {
   EnergyLabelBadge,
   FeedbackBanner,
   IconButton,
+  ParcelDetailCard,
   ResponsiveSheet,
   StatusDot,
 } from "@/components/ui";
@@ -72,6 +76,24 @@ export function SelectionPanel({
   onDismissLookup,
   onDismissFeedback,
 }: SelectionPanelProps) {
+  const [expandedCode, setExpandedCode] = React.useState<string | null>(null);
+
+  // Bij 1 geselecteerd perceel tonen we altijd direct de volledige details + Street View;
+  // bij meerdere percelen klappen we het laatst aangeklikte (of handmatig gekozen) perceel uit.
+  const effectiveExpandedCode = React.useMemo(() => {
+    if (selectedParcels.length === 0) return null;
+    if (selectedParcels.length === 1) {
+      return selectedParcels[0].kadastraleAanduiding;
+    }
+    if (
+      expandedCode &&
+      selectedParcels.some((p) => p.kadastraleAanduiding === expandedCode)
+    ) {
+      return expandedCode;
+    }
+    return selectedParcels[selectedParcels.length - 1].kadastraleAanduiding;
+  }, [selectedParcels, expandedCode]);
+
   const { totalPerceelM2, totalWoonM2 } = React.useMemo(
     () =>
       selectedParcels.reduce(
@@ -225,12 +247,15 @@ export function SelectionPanel({
                 null;
               const bouwjaar =
                 portfolioEntry?.bouwjaar ?? parcel.bouwjaar ?? null;
+              const gebruiksdoel =
+                portfolioEntry?.gebruiksdoel ?? parcel.gebruiksdoel ?? null;
               const woningtype =
                 portfolioEntry?.woningtype ?? parcel.woningtype ?? null;
               const omschrijving =
                 portfolioEntry?.omschrijving ?? parcel.omschrijving ?? null;
               const euroPerWoonM2 = computeEuroPerM2(unlockedCents, woonM2);
-              const euroPerPerceelM2 = computeEuroPerM2(unlockedCents, perceelM2);
+              const isExpanded =
+                effectiveExpandedCode === parcel.kadastraleAanduiding;
 
               const dotTone = hasMutation
                 ? "mutation"
@@ -243,108 +268,143 @@ export function SelectionPanel({
               return (
                 <li
                   key={parcel.kadastraleAanduiding}
-                  className="group flex items-start justify-between gap-2 px-4 py-3 transition-colors hover:bg-slate-50/80"
+                  className={cn(
+                    "group px-4 py-3 transition-colors",
+                    isExpanded
+                      ? "bg-violet-50/45 shadow-[inset_3px_0_0_#7c3aed]"
+                      : "hover:bg-slate-50/80"
+                  )}
                 >
-                  <button
-                    type="button"
-                    onClick={() => onFlyToParcel(parcel)}
-                    className="min-w-0 flex-1 text-left cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2">
-                      <StatusDot tone={dotTone} />
-                      <span className="truncate text-[13px] font-medium text-slate-900">
-                        {bagAddress ?? parcel.kadastraleAanduiding}
-                      </span>
-                      <EnergyLabelBadge
-                        label={energielabel}
-                        validUntil={energielabelGeldigTot}
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExpandedCode(parcel.kadastraleAanduiding);
+                        onFlyToParcel(parcel);
+                      }}
+                      className="min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2">
+                        <StatusDot tone={dotTone} pulse={hasMutation} />
+                        <span className="truncate text-[13px] font-semibold text-slate-900">
+                          {bagAddress ?? parcel.kadastraleAanduiding}
+                        </span>
+                        <EnergyLabelBadge
+                          label={energielabel}
+                          validUntil={energielabelGeldigTot}
+                        />
+                      </div>
+
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4 text-[11px] text-slate-400">
+                        <span className="font-mono text-slate-500">
+                          {parcel.kadastraleAanduiding}
+                        </span>
+                        {woningtype ? <span>· {woningtype}</span> : null}
+                        {bouwjaar ? (
+                          <span className="font-mono tabular-nums">
+                            · {bouwjaar}
+                          </span>
+                        ) : null}
+                        {!isExpanded && perceelM2 ? (
+                          <span className="font-mono tabular-nums">
+                            · Perceel {formatAreaM2(perceelM2)}
+                          </span>
+                        ) : null}
+                        {!isExpanded && woonM2 ? (
+                          <span className="font-mono tabular-nums">
+                            · Binnen {formatAreaM2(woonM2)}
+                          </span>
+                        ) : null}
+                        {hasMutation ? (
+                          <span className="font-medium text-amber-600">
+                            · Nieuwe transactie
+                            {latestTxDate ? ` ${formatDutchDate(latestTxDate)}` : ""}
+                          </span>
+                        ) : !isExpanded && latestTxDate && unlockedCents == null ? (
+                          <span className="font-medium text-slate-600 tabular-nums">
+                            · Transactie {formatDutchDate(latestTxDate)}
+                          </span>
+                        ) : null}
+                      </div>
+
+                      {!isExpanded && unlockedCents != null && (
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4">
+                          <span className="font-mono text-[13px] font-semibold text-emerald-700 tabular-nums">
+                            {formatEuroFromCents(unlockedCents)}
+                          </span>
+                          {euroPerWoonM2 != null && (
+                            <span className="font-mono text-[10.5px] text-slate-500 tabular-nums">
+                              {formatEuroPerM2(euroPerWoonM2)} bin.
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </button>
+
+                    <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
+                      {selectedParcels.length > 1 && (
+                        <IconButton
+                          onClick={() =>
+                            setExpandedCode(
+                              isExpanded ? null : parcel.kadastraleAanduiding
+                            )
+                          }
+                          title={isExpanded ? "Details inklappen" : "Toon details & vooraanzicht"}
+                          aria-label={isExpanded ? "Details inklappen" : "Details uitklappen"}
+                        >
+                          {isExpanded ? (
+                            <ChevronUp className="h-3.5 w-3.5" strokeWidth={1.75} />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.75} />
+                          )}
+                        </IconButton>
+                      )}
+                      <IconButton
+                        tone={isFollowed ? "active" : "neutral"}
+                        onClick={() => onToggleFollowSingle(parcel)}
+                        title={
+                          isFollowed ? "Stoppen met volgen" : "Volg dit perceel"
+                        }
+                      >
+                        {isFollowed ? (
+                          <BellRing className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        ) : (
+                          <Bell className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        )}
+                      </IconButton>
+                      <IconButton
+                        onClick={() => onRemoveParcel(parcel.kadastraleAanduiding)}
+                        title="Verwijder uit selectie"
+                        className="md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
+                      >
+                        <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      </IconButton>
+                    </div>
+                  </div>
+
+                  {/* Volledige details + onafgekapte beschrijving + Google Maps Vooraanzicht iframe */}
+                  {isExpanded && (
+                    <div className="mt-2.5">
+                      <ParcelDetailCard
+                        kadastraleAanduiding={parcel.kadastraleAanduiding}
+                        bagAdres={bagAddress}
+                        centroidLngLat={parcel.centroidLngLat}
+                        perceelOppervlakteM2={perceelM2}
+                        woonOppervlakteM2={woonM2}
+                        bouwjaar={bouwjaar}
+                        gebruiksdoel={gebruiksdoel}
+                        woningtype={woningtype}
+                        energielabel={energielabel}
+                        energielabelGeldigTot={energielabelGeldigTot}
+                        omschrijving={omschrijving}
+                        unlockedKoopsomCents={unlockedCents}
+                        unlockedTransactiedatum={unlockedDate}
+                        latestTransactiedatum={latestTxDate}
+                        hasUnreadMutation={hasMutation}
+                        streetViewHeightClass="h-[172px]"
                       />
                     </div>
-
-                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4 text-[11px] text-slate-400">
-                      <span className="font-mono text-slate-500">
-                        {parcel.kadastraleAanduiding}
-                      </span>
-                      {woningtype ? <span>· {woningtype}</span> : null}
-                      {bouwjaar ? (
-                        <span className="font-mono tabular-nums">
-                          · {bouwjaar}
-                        </span>
-                      ) : null}
-                      {perceelM2 ? (
-                        <span className="font-mono tabular-nums">
-                          · Perceel {formatAreaM2(perceelM2)}
-                        </span>
-                      ) : null}
-                      {woonM2 ? (
-                        <span className="font-mono tabular-nums">
-                          · Binnen {formatAreaM2(woonM2)}
-                        </span>
-                      ) : null}
-                      {hasMutation ? (
-                        <span className="font-medium text-amber-600">
-                          · Nieuwe transactie
-                          {latestTxDate ? ` ${formatDutchDate(latestTxDate)}` : ""}
-                        </span>
-                      ) : latestTxDate && unlockedCents == null ? (
-                        <span className="font-medium text-slate-600 tabular-nums">
-                          · Transactie {formatDutchDate(latestTxDate)}
-                        </span>
-                      ) : null}
-                    </div>
-
-                    {unlockedCents != null && (
-                      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4">
-                        <span className="font-mono text-[13px] font-semibold text-emerald-700 tabular-nums">
-                          {formatEuroFromCents(unlockedCents)}
-                        </span>
-                        {euroPerWoonM2 != null && (
-                          <span className="font-mono text-[10.5px] text-slate-500 tabular-nums">
-                            {formatEuroPerM2(euroPerWoonM2)} bin.
-                          </span>
-                        )}
-                        {euroPerPerceelM2 != null && (
-                          <span className="font-mono text-[10.5px] text-slate-400 tabular-nums">
-                            · {formatEuroPerM2(euroPerPerceelM2)} perc.
-                          </span>
-                        )}
-                        {unlockedDate && (
-                          <span className="text-[11px] text-slate-400">
-                            · {formatDutchDate(unlockedDate)}
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    {omschrijving && (
-                      <p className="mt-1.5 pl-4 text-[11px] leading-relaxed text-slate-500 line-clamp-3">
-                        {omschrijving}
-                      </p>
-                    )}
-                  </button>
-
-                  <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
-                    <IconButton
-                      tone={isFollowed ? "active" : "neutral"}
-                      onClick={() => onToggleFollowSingle(parcel)}
-                      title={
-                        isFollowed ? "Stoppen met volgen" : "Volg dit perceel"
-                      }
-                    >
-                      {isFollowed ? (
-                        <BellRing className="h-3.5 w-3.5" strokeWidth={1.75} />
-                      ) : (
-                        <Bell className="h-3.5 w-3.5" strokeWidth={1.75} />
-                      )}
-                    </IconButton>
-                    <IconButton
-                      onClick={() => onRemoveParcel(parcel.kadastraleAanduiding)}
-                      title="Verwijder uit selectie"
-                      className="md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
-                    >
-                      <X className="h-3.5 w-3.5" strokeWidth={1.75} />
-                    </IconButton>
-                  </div>
+                  )}
                 </li>
               );
             })}

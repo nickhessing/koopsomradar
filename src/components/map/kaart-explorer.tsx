@@ -568,7 +568,13 @@ export function KaartExplorer() {
 
   const handleFocusPlaybackEvent = React.useCallback(
     (ev: TimelinePlaybackEvent) => {
-      mapRef.current?.flyTo(ev.centroidLngLat, 17.8);
+      mapRef.current?.spotlightParcel({
+        code: ev.code,
+        centroidLngLat: ev.centroidLngLat,
+        label: ev.label,
+        koopsomCents: ev.koopsomCents ?? null,
+        zoom: 17.8,
+      });
     },
     []
   );
@@ -751,7 +757,13 @@ export function KaartExplorer() {
 
   const handleFocusAreaParcel = React.useCallback(
     (parcel: PrioritizedAreaParcel) => {
-      mapRef.current?.flyTo(parcel.centroidLngLat, 18.2);
+      mapRef.current?.spotlightParcel({
+        code: parcel.kadastraleAanduiding,
+        centroidLngLat: parcel.centroidLngLat,
+        label: parcel.bagAdres ?? parcel.kadastraleAanduiding,
+        koopsomCents: parcel.unlockedKoopsomCents,
+        zoom: 18.2,
+      });
     },
     []
   );
@@ -909,17 +921,120 @@ export function KaartExplorer() {
   const handleToggleParcel = React.useCallback(
     (parcel: SelectedParcel) => {
       setActiveArea(null);
+      const portfolioHit = portfolioByCode[parcel.kadastraleAanduiding];
       setSelectedMap((prev) => {
         const next = new Map(prev);
         if (next.has(parcel.kadastraleAanduiding)) {
           next.delete(parcel.kadastraleAanduiding);
         } else {
-          next.set(parcel.kadastraleAanduiding, parcel);
+          next.set(
+            parcel.kadastraleAanduiding,
+            portfolioHit
+              ? {
+                  ...parcel,
+                  bagAdres: parcel.bagAdres ?? portfolioHit.bagAdres ?? undefined,
+                  postcode: parcel.postcode ?? portfolioHit.postcode ?? undefined,
+                  huisnummer:
+                    parcel.huisnummer ?? portfolioHit.huisnummer ?? undefined,
+                  adresseerbaarobjectId:
+                    parcel.adresseerbaarobjectId ??
+                    portfolioHit.bagVerblijfsobjectId ??
+                    undefined,
+                  oppervlakte:
+                    parcel.oppervlakte ??
+                    portfolioHit.perceelOppervlakteM2 ??
+                    undefined,
+                  woonOppervlakteM2:
+                    parcel.woonOppervlakteM2 ??
+                    portfolioHit.woonOppervlakteM2 ??
+                    null,
+                  bouwjaar: parcel.bouwjaar ?? portfolioHit.bouwjaar ?? null,
+                  gebruiksdoel:
+                    parcel.gebruiksdoel ?? portfolioHit.gebruiksdoel ?? null,
+                  woningtype:
+                    parcel.woningtype ?? portfolioHit.woningtype ?? null,
+                  energielabel:
+                    parcel.energielabel ?? portfolioHit.energielabel ?? null,
+                  energielabelGeldigTot:
+                    parcel.energielabelGeldigTot ??
+                    portfolioHit.energielabelGeldigTot ??
+                    null,
+                  omschrijving:
+                    parcel.omschrijving ?? portfolioHit.omschrijving ?? null,
+                  latestTransactiedatum:
+                    parcel.latestTransactiedatum ??
+                    portfolioHit.latestTransactiedatum ??
+                    portfolioHit.unlockedTransactiedatum ??
+                    null,
+                }
+              : parcel
+          );
         }
         return next;
       });
     },
-    [setSelectedMap]
+    [portfolioByCode, setSelectedMap]
+  );
+
+  const handleClickOverviewParcel = React.useCallback(
+    (code: string) => {
+      const normalized = code.trim().toUpperCase();
+      const entry = portfolioByCode[normalized];
+      const existingSelected = selectedMap.get(normalized);
+
+      if (entry) {
+        setActiveArea(null);
+        const parts = entry.kadastraleAanduiding.split("-");
+        setSelectedMap((prev) => {
+          const next = new Map(prev);
+          next.set(entry.kadastraleAanduiding, {
+            kadastraleAanduiding: entry.kadastraleAanduiding,
+            akrGemeenteCode: parts[0],
+            sectie: parts[1],
+            perceelnummer: parts[2]
+              ? Number.parseInt(parts[2], 10)
+              : undefined,
+            oppervlakte: entry.perceelOppervlakteM2 ?? undefined,
+            woonOppervlakteM2: entry.woonOppervlakteM2 ?? null,
+            bouwjaar: entry.bouwjaar ?? null,
+            gebruiksdoel: entry.gebruiksdoel ?? null,
+            woningtype: entry.woningtype ?? null,
+            energielabel: entry.energielabel ?? null,
+            energielabelGeldigTot: entry.energielabelGeldigTot ?? null,
+            omschrijving: entry.omschrijving ?? null,
+            latestTransactiedatum:
+              entry.latestTransactiedatum ??
+              entry.unlockedTransactiedatum ??
+              null,
+            adresseerbaarobjectId: entry.bagVerblijfsobjectId ?? undefined,
+            bagAdres: entry.bagAdres ?? undefined,
+            postcode: entry.postcode ?? undefined,
+            huisnummer: entry.huisnummer ?? undefined,
+            centroidLngLat: entry.centroidLngLat,
+            centroidMercator: entry.centroidMercator,
+            selectedAt: Date.now(),
+          });
+          return next;
+        });
+        mapRef.current?.spotlightParcel({
+          code: entry.kadastraleAanduiding,
+          centroidLngLat: entry.centroidLngLat,
+          label: entry.bagAdres ?? entry.kadastraleAanduiding,
+          koopsomCents: entry.unlockedKoopsomCents,
+          zoom: 18.2,
+        });
+      } else if (existingSelected) {
+        mapRef.current?.spotlightParcel({
+          code: existingSelected.kadastraleAanduiding,
+          centroidLngLat: existingSelected.centroidLngLat,
+          label:
+            existingSelected.bagAdres ?? existingSelected.kadastraleAanduiding,
+          koopsomCents: null,
+          zoom: 18.2,
+        });
+      }
+    },
+    [portfolioByCode, selectedMap, setSelectedMap]
   );
 
   const handleSelectParcelsBatch = React.useCallback(
@@ -993,9 +1108,22 @@ export function KaartExplorer() {
     }
   }, [selectedMap, setSelectedMap, showFeedback]);
 
-  const handleFlyToParcel = React.useCallback((parcel: SelectedParcel) => {
-    mapRef.current?.flyTo(parcel.centroidLngLat, 18.2);
-  }, []);
+  const handleFlyToParcel = React.useCallback(
+    (parcel: SelectedParcel) => {
+      const portfolioEntry = portfolioByCode[parcel.kadastraleAanduiding];
+      mapRef.current?.spotlightParcel({
+        code: parcel.kadastraleAanduiding,
+        centroidLngLat: parcel.centroidLngLat,
+        label:
+          parcel.bagAdres ??
+          portfolioEntry?.bagAdres ??
+          parcel.kadastraleAanduiding,
+        koopsomCents: portfolioEntry?.unlockedKoopsomCents ?? null,
+        zoom: 18.2,
+      });
+    },
+    [portfolioByCode]
+  );
 
   const toFollowInput = React.useCallback((p: SelectedParcel) => ({
     kadastraleAanduiding: p.kadastraleAanduiding.trim().toUpperCase(),
@@ -1203,6 +1331,7 @@ export function KaartExplorer() {
             Object.keys(unlockedPriceMap).length > 0 || overviewPoints.length > 0
           }
           onToggleParcel={handleToggleParcel}
+          onClickOverviewParcel={handleClickOverviewParcel}
           onSelectParcelsBatch={handleSelectParcelsBatch}
           onOneClickUnlockMutation={handleOneClickUnlockMutation}
         />

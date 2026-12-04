@@ -87,11 +87,16 @@ export function formatEuroPerM2(eurosPerM2?: number | null): string {
  */
 export function formatDutchDate(isoDate?: string | null): string {
   if (!isoDate) return "—";
-  const parsed = new Date(isoDate);
+  const trimmed = isoDate.trim();
+  const dateOnlyMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})$/);
+  const parsed = new Date(
+    dateOnlyMatch ? `${dateOnlyMatch[1]}T12:00:00Z` : trimmed
+  );
   if (Number.isNaN(parsed.getTime())) return isoDate;
   return new Intl.DateTimeFormat("nl-NL", {
     day: "numeric",
     month: "short",
     year: "numeric",
+    timeZone: "Europe/Amsterdam",
   }).format(parsed);
 }

@@ -5,7 +5,10 @@ import Link from "next/link";
 import {
   ArrowLeft,
   Building2,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
+  Crosshair,
   Download,
   Grid2x2,
   Hash,
@@ -25,6 +28,7 @@ import {
 import { DashboardSubnav } from "@/components/dashboard/dashboard-subnav";
 import { AreaParcelsList } from "@/components/areas/area-parcels-list";
 import type { MapAreaOverlayItem } from "@/lib/pdok/map-config";
+import type { SelectedParcel } from "@/lib/pdok/types";
 import type { PortfolioParcelItem } from "@/lib/data/types";
 import {
   AREA_LEVEL_META,
@@ -54,6 +58,7 @@ import {
   FilterPills,
   IconButton,
   LegalFooter,
+  ParcelDetailCard,
   PeriodTimeline,
   SearchInput,
   SegmentedControl,
@@ -124,6 +129,7 @@ function AreaLevelIcon({ level }: { level: AreaLevel }) {
 export function PortfolioDashboard() {
   const mapRef = React.useRef<CadastralMapHandle>(null);
   const searchInputRef = React.useRef<HTMLInputElement>(null);
+  const parcelRowRefs = React.useRef<Record<string, HTMLLIElement | null>>({});
 
   const [mobileView, setMobileView] = React.useState<MobileView>("list");
   const { basemapMode, colorMetric, setBasemapMode, setColorMetric } =
@@ -277,7 +283,13 @@ export function PortfolioDashboard() {
   const handleFocusPlaybackEvent = React.useCallback(
     (ev: TimelinePlaybackEvent) => {
       setFocusedCode(ev.code);
-      mapRef.current?.flyTo(ev.centroidLngLat, 17.8);
+      mapRef.current?.spotlightParcel({
+        code: ev.code,
+        centroidLngLat: ev.centroidLngLat,
+        label: ev.label,
+        koopsomCents: ev.koopsomCents ?? null,
+        zoom: 17.8,
+      });
     },
     []
   );
@@ -595,18 +607,94 @@ export function PortfolioDashboard() {
 
   const handleFocusParcel = React.useCallback((parcel: PortfolioParcelItem) => {
     setFocusedCode(parcel.kadastraleAanduiding);
+    // Scroll de uitgeklapte kaart (incl. Street View & volledige beschrijving) vloeiend volledig in beeld
+    window.setTimeout(() => {
+      parcelRowRefs.current[parcel.kadastraleAanduiding]?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    }, 60);
+    // Op desktop staan lijst en kaart naast elkaar: vlieg direct naar het perceel en speel de spotlight-animatie af.
+    // Op mobiel blijft het uitgebreide detailpaneel (incl. Street View) direct zichtbaar in de lijst, met een knop "Toon op kaart".
+    if (typeof window === "undefined" || window.innerWidth >= 1024) {
+      window.setTimeout(() => {
+        mapRef.current?.spotlightParcel({
+          code: parcel.kadastraleAanduiding,
+          centroidLngLat: parcel.centroidLngLat,
+          label: parcel.bagAdres ?? parcel.kadastraleAanduiding,
+          koopsomCents: parcel.unlockedKoopsomCents,
+          zoom: 18.2,
+        });
+      }, 40);
+    }
+  }, []);
+
+  const handleShowParcelOnMap = React.useCallback((parcel: PortfolioParcelItem) => {
+    setFocusedCode(parcel.kadastraleAanduiding);
     setMobileView("map");
     window.setTimeout(() => {
-      mapRef.current?.flyTo(parcel.centroidLngLat, 18.2);
+      mapRef.current?.spotlightParcel({
+        code: parcel.kadastraleAanduiding,
+        centroidLngLat: parcel.centroidLngLat,
+        label: parcel.bagAdres ?? parcel.kadastraleAanduiding,
+        koopsomCents: parcel.unlockedKoopsomCents,
+        zoom: 18.2,
+      });
     }, 60);
   }, []);
 
   const handleFocusAreaParcel = React.useCallback(
     (parcel: PrioritizedAreaParcel) => {
       setFocusedCode(parcel.kadastraleAanduiding);
-      mapRef.current?.flyTo(parcel.centroidLngLat, 18.2);
+      mapRef.current?.spotlightParcel({
+        code: parcel.kadastraleAanduiding,
+        centroidLngLat: parcel.centroidLngLat,
+        label: parcel.bagAdres ?? parcel.kadastraleAanduiding,
+        koopsomCents: parcel.unlockedKoopsomCents,
+        zoom: 18.2,
+      });
     },
     []
+  );
+
+  const focusPortfolioParcelFromMap = React.useCallback(
+    (code: string) => {
+      const normalized = code.trim().toUpperCase();
+      const hit = allParcels.find(
+        (p) => p.kadastraleAanduiding.trim().toUpperCase() === normalized
+      );
+      if (!hit) return;
+
+      setFocusedCode(hit.kadastraleAanduiding);
+      setActiveAreaCode(null);
+      if (filterTab === "areas") {
+        setFilterTab("all");
+      }
+
+      mapRef.current?.spotlightParcel({
+        code: hit.kadastraleAanduiding,
+        centroidLngLat: hit.centroidLngLat,
+        label: hit.bagAdres ?? hit.kadastraleAanduiding,
+        koopsomCents: hit.unlockedKoopsomCents,
+        fly: true,
+        zoom: 18.2,
+      });
+
+      window.setTimeout(() => {
+        parcelRowRefs.current[hit.kadastraleAanduiding]?.scrollIntoView({
+          behavior: "smooth",
+          block: "nearest",
+        });
+      }, 90);
+    },
+    [allParcels, filterTab, setActiveAreaCode, setFilterTab]
+  );
+
+  const handleMapClickParcel = React.useCallback(
+    (parcel: SelectedParcel) => {
+      focusPortfolioParcelFromMap(parcel.kadastraleAanduiding);
+    },
+    [focusPortfolioParcelFromMap]
   );
 
   const handleOpenArea = React.useCallback((area: FollowedAreaItem) => {
@@ -994,8 +1082,11 @@ export function PortfolioDashboard() {
                             return (
                               <li
                                 key={parcel.kadastraleAanduiding}
+                                ref={(el) => {
+                                  parcelRowRefs.current[parcel.kadastraleAanduiding] = el;
+                                }}
                                 className={cn(
-                                  "group relative flex items-start justify-between gap-3 px-4 py-3.5 transition-colors",
+                                  "group relative px-4 py-3.5 transition-colors",
                                   isFocused
                                     ? "bg-violet-50/75 shadow-[inset_3px_0_0_#7c3aed]"
                                     : parcel.hasUnreadMutation
@@ -1003,156 +1094,256 @@ export function PortfolioDashboard() {
                                       : "hover:bg-slate-50/70"
                                 )}
                               >
-                                <button
-                                  type="button"
-                                  onClick={() => handleFocusParcel(parcel)}
-                                  className="min-w-0 flex-1 text-left cursor-pointer"
-                                >
-                                  <div className="flex items-center gap-2">
-                                    <StatusDot
-                                      tone={dotTone}
-                                      pulse={parcel.hasUnreadMutation}
-                                    />
-                                    <span className="truncate text-[13px] font-medium text-slate-900">
-                                      {parcel.bagAdres ??
-                                        parcel.kadastraleAanduiding}
-                                    </span>
-                                    <EnergyLabelBadge
-                                      label={parcel.energielabel}
-                                      validUntil={parcel.energielabelGeldigTot}
-                                    />
-                                  </div>
+                                <div className="flex items-start justify-between gap-2.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleFocusParcel(parcel)}
+                                    className="min-w-0 flex-1 text-left cursor-pointer"
+                                  >
+                                    <div className="flex items-center gap-2">
+                                      <StatusDot
+                                        tone={dotTone}
+                                        pulse={parcel.hasUnreadMutation}
+                                      />
+                                      <span className="truncate text-[13px] font-medium text-slate-900">
+                                        {parcel.bagAdres ??
+                                          parcel.kadastraleAanduiding}
+                                      </span>
+                                      <EnergyLabelBadge
+                                        label={parcel.energielabel}
+                                        validUntil={parcel.energielabelGeldigTot}
+                                      />
+                                    </div>
 
-                                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4 text-[11px] text-slate-400">
-                                    <span className="font-mono text-slate-500">
-                                      {parcel.kadastraleAanduiding}
-                                    </span>
-                                    {parcel.woningtype ? (
-                                      <span>· {parcel.woningtype}</span>
-                                    ) : null}
-                                    {parcel.bouwjaar ? (
-                                      <span className="font-mono tabular-nums">
-                                        · {parcel.bouwjaar}
+                                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4 text-[11px] text-slate-400">
+                                      <span className="font-mono text-slate-500">
+                                        {parcel.kadastraleAanduiding}
                                       </span>
-                                    ) : null}
-                                    {parcel.perceelOppervlakteM2 ? (
-                                      <span className="font-mono tabular-nums">
-                                        · Perceel{" "}
-                                        {formatAreaM2(parcel.perceelOppervlakteM2)}
-                                      </span>
-                                    ) : null}
-                                    {parcel.woonOppervlakteM2 ? (
-                                      <span className="font-mono tabular-nums">
-                                        · Binnen{" "}
-                                        {formatAreaM2(parcel.woonOppervlakteM2)}
-                                      </span>
-                                    ) : null}
-                                    {parcel.hasUnreadMutation &&
-                                      parcel.unlockedKoopsomCents != null && (
-                                        <span className="font-mono text-emerald-700 tabular-nums">
-                                          · Eerder{" "}
+                                      {parcel.woningtype ? (
+                                        <span>· {parcel.woningtype}</span>
+                                      ) : null}
+                                      {parcel.bouwjaar ? (
+                                        <span className="font-mono tabular-nums">
+                                          · {parcel.bouwjaar}
+                                        </span>
+                                      ) : null}
+                                      {!isFocused && parcel.perceelOppervlakteM2 ? (
+                                        <span className="font-mono tabular-nums">
+                                          · Perceel{" "}
+                                          {formatAreaM2(parcel.perceelOppervlakteM2)}
+                                        </span>
+                                      ) : null}
+                                      {!isFocused && parcel.woonOppervlakteM2 ? (
+                                        <span className="font-mono tabular-nums">
+                                          · Binnen{" "}
+                                          {formatAreaM2(parcel.woonOppervlakteM2)}
+                                        </span>
+                                      ) : null}
+                                      {parcel.hasUnreadMutation &&
+                                        parcel.unlockedKoopsomCents != null && (
+                                          <span className="font-mono text-emerald-700 tabular-nums">
+                                            · Eerder{" "}
+                                            {formatEuroFromCents(
+                                              parcel.unlockedKoopsomCents
+                                            )}
+                                          </span>
+                                        )}
+                                      {parcel.hasUnreadMutation ? (
+                                        <span className="font-medium text-amber-700 tabular-nums">
+                                          · Nieuwe transactie{" "}
+                                          {formatDutchDate(
+                                            latestTxDate ??
+                                              parcel.actualiteitRechtensituatie
+                                          )}
+                                        </span>
+                                      ) : !isFocused &&
+                                        parcel.unlockedKoopsomCents == null &&
+                                        latestTxDate ? (
+                                        <span className="font-medium text-slate-600 tabular-nums">
+                                          · Transactie{" "}
+                                          {formatDutchDate(latestTxDate)}
+                                        </span>
+                                      ) : null}
+                                    </div>
+
+                                    {!isFocused && parcel.omschrijving && (
+                                      <p className="mt-1 pl-4 text-[11px] leading-relaxed text-slate-500 line-clamp-2">
+                                        {parcel.omschrijving}
+                                      </p>
+                                    )}
+                                  </button>
+
+                                  <div className="flex shrink-0 items-center gap-1">
+                                    {parcel.unlockedKoopsomCents != null &&
+                                    !parcel.hasUnreadMutation ? (
+                                      <div className="text-right">
+                                        <div className="font-mono text-[13px] font-semibold text-emerald-700 tabular-nums">
                                           {formatEuroFromCents(
                                             parcel.unlockedKoopsomCents
                                           )}
-                                        </span>
-                                      )}
-                                    {parcel.hasUnreadMutation ? (
-                                      <span className="font-medium text-amber-700 tabular-nums">
-                                        · Nieuwe transactie{" "}
-                                        {formatDutchDate(
-                                          latestTxDate ??
-                                            parcel.actualiteitRechtensituatie
-                                        )}
-                                      </span>
-                                    ) : parcel.unlockedKoopsomCents == null &&
-                                      latestTxDate ? (
-                                      <span className="font-medium text-slate-600 tabular-nums">
-                                        · Transactie{" "}
-                                        {formatDutchDate(latestTxDate)}
-                                      </span>
-                                    ) : null}
-                                  </div>
-
-                                  {parcel.omschrijving && (
-                                    <p className="mt-1 pl-4 text-[11px] leading-relaxed text-slate-500 line-clamp-2">
-                                      {parcel.omschrijving}
-                                    </p>
-                                  )}
-                                </button>
-
-                                <div className="flex shrink-0 items-center gap-1.5">
-                                  {parcel.unlockedKoopsomCents != null &&
-                                  !parcel.hasUnreadMutation ? (
-                                    <div className="text-right">
-                                      <div className="font-mono text-[13px] font-semibold text-emerald-700 tabular-nums">
-                                        {formatEuroFromCents(
-                                          parcel.unlockedKoopsomCents
+                                        </div>
+                                        {(() => {
+                                          const activeArea =
+                                            colorMetric === "per_m2_perceel"
+                                              ? parcel.perceelOppervlakteM2
+                                              : parcel.woonOppervlakteM2 ??
+                                                parcel.perceelOppervlakteM2;
+                                          const perM2 = computeEuroPerM2(
+                                            parcel.unlockedKoopsomCents,
+                                            activeArea
+                                          );
+                                          if (perM2 == null) return null;
+                                          const isPerc =
+                                            colorMetric === "per_m2_perceel" ||
+                                            (!parcel.woonOppervlakteM2 &&
+                                              parcel.perceelOppervlakteM2);
+                                          return (
+                                            <div className="font-mono text-[10px] font-medium text-slate-500 tabular-nums">
+                                              {formatEuroPerM2(perM2)}{" "}
+                                              {isPerc ? "perc." : "bin."}
+                                            </div>
+                                          );
+                                        })()}
+                                        {parcel.unlockedTransactiedatum && (
+                                          <div className="text-[10px] text-slate-400 tabular-nums">
+                                            {formatDutchDate(
+                                              parcel.unlockedTransactiedatum
+                                            )}
+                                          </div>
                                         )}
                                       </div>
-                                      {(() => {
-                                        const activeArea =
-                                          colorMetric === "per_m2_perceel"
-                                            ? parcel.perceelOppervlakteM2
-                                            : parcel.woonOppervlakteM2 ??
-                                              parcel.perceelOppervlakteM2;
-                                        const perM2 = computeEuroPerM2(
-                                          parcel.unlockedKoopsomCents,
-                                          activeArea
-                                        );
-                                        if (perM2 == null) return null;
-                                        const isPerc =
-                                          colorMetric === "per_m2_perceel" ||
-                                          (!parcel.woonOppervlakteM2 &&
-                                            parcel.perceelOppervlakteM2);
-                                        return (
-                                          <div className="font-mono text-[10px] font-medium text-slate-500 tabular-nums">
-                                            {formatEuroPerM2(perM2)}{" "}
-                                            {isPerc ? "perc." : "bin."}
-                                          </div>
-                                        );
-                                      })()}
-                                      {parcel.unlockedTransactiedatum && (
-                                        <div className="text-[10px] text-slate-400 tabular-nums">
-                                          {formatDutchDate(
-                                            parcel.unlockedTransactiedatum
-                                          )}
-                                        </div>
-                                      )}
-                                    </div>
-                                  ) : needsUnlock ? (
-                                    <button
-                                      type="button"
-                                      disabled={bulkUnlockMutation.isPending}
-                                      onClick={() => handleUnlockItems([parcel])}
-                                      className={cn(
-                                        "inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer md:h-7",
-                                        parcel.hasUnreadMutation
-                                          ? "bg-amber-600 text-white hover:bg-amber-700"
-                                          : "border border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800"
-                                      )}
+                                    ) : needsUnlock ? (
+                                      <button
+                                        type="button"
+                                        disabled={bulkUnlockMutation.isPending}
+                                        onClick={() => handleUnlockItems([parcel])}
+                                        className={cn(
+                                          "inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer md:h-7",
+                                          parcel.hasUnreadMutation
+                                            ? "bg-amber-600 text-white hover:bg-amber-700"
+                                            : "border border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800"
+                                        )}
+                                      >
+                                        <Lock
+                                          className="h-3 w-3"
+                                          strokeWidth={1.75}
+                                        />
+                                        1 cr
+                                      </button>
+                                    ) : null}
+
+                                    <IconButton
+                                      onClick={() =>
+                                        isFocused
+                                          ? setFocusedCode(null)
+                                          : handleFocusParcel(parcel)
+                                      }
+                                      title={
+                                        isFocused
+                                          ? "Details inklappen"
+                                          : "Details & vooraanzicht tonen"
+                                      }
+                                      aria-label={
+                                        isFocused
+                                          ? "Details inklappen"
+                                          : "Details uitklappen"
+                                      }
                                     >
-                                      <Lock
-                                        className="h-3 w-3"
+                                      {isFocused ? (
+                                        <ChevronUp
+                                          className="h-3.5 w-3.5 text-violet-600"
+                                          strokeWidth={2}
+                                        />
+                                      ) : (
+                                        <ChevronDown
+                                          className="h-3.5 w-3.5"
+                                          strokeWidth={1.75}
+                                        />
+                                      )}
+                                    </IconButton>
+
+                                    <IconButton
+                                      tone="danger"
+                                      onClick={() =>
+                                        handleUnfollow(parcel.kadastraleAanduiding)
+                                      }
+                                      title="Stoppen met volgen"
+                                      className="md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
+                                    >
+                                      <Trash2
+                                        className="h-3.5 w-3.5"
                                         strokeWidth={1.75}
                                       />
-                                      1 cr
-                                    </button>
-                                  ) : null}
-
-                                  <IconButton
-                                    tone="danger"
-                                    onClick={() =>
-                                      handleUnfollow(parcel.kadastraleAanduiding)
-                                    }
-                                    title="Stoppen met volgen"
-                                    className="md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
-                                  >
-                                    <Trash2
-                                      className="h-3.5 w-3.5"
-                                      strokeWidth={1.75}
-                                    />
-                                  </IconButton>
+                                    </IconButton>
+                                  </div>
                                 </div>
+
+                                {/* Uitgeklapte volledige perceeldetails + Google Maps Vooraanzicht iframe */}
+                                {isFocused && (
+                                  <div className="mt-3 space-y-2">
+                                    <ParcelDetailCard
+                                      kadastraleAanduiding={
+                                        parcel.kadastraleAanduiding
+                                      }
+                                      bagAdres={parcel.bagAdres}
+                                      centroidLngLat={parcel.centroidLngLat}
+                                      perceelOppervlakteM2={
+                                        parcel.perceelOppervlakteM2
+                                      }
+                                      woonOppervlakteM2={
+                                        parcel.woonOppervlakteM2
+                                      }
+                                      bouwjaar={parcel.bouwjaar}
+                                      gebruiksdoel={parcel.gebruiksdoel}
+                                      woningtype={parcel.woningtype}
+                                      energielabel={parcel.energielabel}
+                                      energielabelGeldigTot={
+                                        parcel.energielabelGeldigTot
+                                      }
+                                      omschrijving={parcel.omschrijving}
+                                      unlockedKoopsomCents={
+                                        parcel.unlockedKoopsomCents
+                                      }
+                                      unlockedTransactiedatum={
+                                        parcel.unlockedTransactiedatum
+                                      }
+                                      latestTransactiedatum={latestTxDate}
+                                      hasUnreadMutation={
+                                        parcel.hasUnreadMutation
+                                      }
+                                      streetViewHeightClass="h-[176px]"
+                                    />
+
+                                    <div className="flex items-center justify-between gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleShowParcelOnMap(parcel)
+                                        }
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-violet-700 transition-colors hover:bg-violet-50 cursor-pointer"
+                                      >
+                                        <Crosshair
+                                          className="h-3.5 w-3.5"
+                                          strokeWidth={1.85}
+                                        />
+                                        <span className="lg:hidden">
+                                          Toon op kaart
+                                        </span>
+                                        <span className="hidden lg:inline">
+                                          Licht op op kaart
+                                        </span>
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() => setFocusedCode(null)}
+                                        className="text-[11px] font-medium text-slate-400 transition-colors hover:text-slate-700 cursor-pointer"
+                                      >
+                                        Inklappen
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
                               </li>
                             );
                           })}
@@ -1189,6 +1380,8 @@ export function PortfolioDashboard() {
             colorMetric={colorMetric}
             onColorMetricChange={setColorMetric}
             showLegend={true}
+            onToggleParcel={handleMapClickParcel}
+            onClickOverviewParcel={focusPortfolioParcelFromMap}
             onOneClickUnlockMutation={(parcel) => handleUnlockItems([parcel])}
           />
 

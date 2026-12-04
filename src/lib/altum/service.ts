@@ -149,6 +149,49 @@ export function generateMockPingResult(
   };
 }
 
+function formatUtcYyyymmdd(date: Date): number {
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(date.getUTCDate()).padStart(2, "0");
+  return Number.parseInt(`${y}${m}${d}`, 10);
+}
+
+/**
+ * Controleert of een door `/v2/transaction/ping` teruggegeven `date`-veld in werkelijkheid
+ * de peildatum (`valuation_date`) of de datum van vandaag echoot in plaats van de echte
+ * historische koopdatum van het pand.
+ */
+function isEchoedValuationOrTodayDate(
+  isoDate: string,
+  sentValuationIso: string,
+  nowMs: number = Date.now()
+): boolean {
+  if (isoDate === sentValuationIso) return true;
+  const ts = Date.parse(`${isoDate}T12:00:00Z`);
+  if (Number.isNaN(ts)) return true;
+  // Kadaster-leveringen hebben standaard registratievertraging; een ping-datum
+  // binnen ±3 dagen van vandaag of in de toekomst is de query-/peildatum, niet de koopdatum.
+  const diffDays = (nowMs - ts) / 86_400_000;
+  return diffDays <= 3;
+}
+
+function detectAvailabilityFromOutput(rawOutput: unknown): boolean | null {
+  if (typeof rawOutput !== "string") return null;
+  const lower = rawOutput.toLowerCase();
+  if (
+    lower.includes("not available") ||
+    lower.includes("no transaction") ||
+    lower.includes("niet beschikbaar") ||
+    lower.includes("geen transactie")
+  ) {
+    return false;
+  }
+  if (lower.includes("available") || lower.includes("beschikbaar")) {
+    return true;
+  }
+  return null;
+}
+
 async function fetchLiveAltumPing(
   input: AltumAddressInput,
   signal?: AbortSignal
@@ -186,6 +229,12 @@ async function fetchLiveAltumPing(
   }
 
   try {
+    // Stuur een deterministische peildatum (vandaag - 3 dagen) zodat we direct kunnen
+    // herkennen of Altum `/v2/transaction/ping` de `valuation_date` echoot i.p.v. een echte verkoopdatum.
+    const probeDate = new Date(Date.now() - 3 * 86_400_000);
+    const sentValuationInt = formatUtcYyyymmdd(probeDate);
+    const sentValuationIso = probeDate.toISOString().slice(0, 10);
+
     const res = await fetch(`${ALTUM_BASE_URL}/v2/transaction/ping`, {
       method: "POST",
       headers: {
@@ -193,7 +242,10 @@ async function fetchLiveAltumPing(
         "Content-Type": "application/json",
         Accept: "application/json",
       },
-      body: JSON.stringify(parsedAddress),
+      body: JSON.stringify({
+        ...parsedAddress,
+        valuation_date: sentValuationInt,
+      }),
       signal: controller.signal,
       cache: "no-store",
     });
@@ -213,13 +265,36 @@ async function fetchLiveAltumPing(
       Output?: string;
       date?: string | number | null;
       Date?: string | number | null;
+      transaction_date?: string | number | null;
+      TransactionDate?: string | number | null;
+      last_transaction_date?: string | number | null;
     };
 
-    const isoDate = parseAltumDateToIso(data.date ?? data.Date);
+    const outputAvailability = detectAvailabilityFromOutput(
+      data.output ?? data.Output
+    );
+    const explicitTxDate = parseAltumDateToIso(
+      data.transaction_date ?? data.TransactionDate ?? data.last_transaction_date
+    );
+    const rawPingDate = parseAltumDateToIso(data.date ?? data.Date);
+
+    // Vertrouw een expliciet `transaction_date`-veld altijd; filter bij generieke `date`
+    // geëchode peildatums (valuation_date / vandaag) weg zodat niet alle panden hetzelfde jaar tonen.
+    const verifiedTxDate =
+      explicitTxDate ??
+      (rawPingDate && !isEchoedValuationOrTodayDate(rawPingDate, sentValuationIso)
+        ? rawPingDate
+        : null);
+
+    const hasTransaction =
+      outputAvailability !== null
+        ? outputAvailability
+        : Boolean(verifiedTxDate || rawPingDate);
+
     return {
       kadastraleAanduiding: code,
-      latestTransactiedatum: isoDate,
-      hasTransaction: isoDate != null,
+      latestTransactiedatum: hasTransaction ? verifiedTxDate : null,
+      hasTransaction,
       source: "altum_live",
     };
   } catch {
@@ -268,15 +343,23 @@ async function fetchLiveAltumTransaction(
     }
 
     const raw = (await res.json()) as unknown;
-    // Altum V2 kan een lijst van transacties of een object met transacties teruggeven;
-    // pak altijd de meest recente transactie op basis van `transaction_date`.
-    const entries: Array<Record<string, unknown>> = Array.isArray(raw)
-      ? (raw as Array<Record<string, unknown>>)
-      : raw && typeof raw === "object"
-        ? Array.isArray((raw as { transactions?: unknown }).transactions)
-          ? ((raw as { transactions: Array<Record<string, unknown>> }).transactions)
-          : [raw as Record<string, unknown>]
-        : [];
+    // Altum V1/V2 kan een kale array, `{ transactions: [...] }`, `{ output: [...] }`,
+    // `{ Output: [...] }` of een enkel transactie-object teruggeven.
+    let entries: Array<Record<string, unknown>> = [];
+    if (Array.isArray(raw)) {
+      entries = raw as Array<Record<string, unknown>>;
+    } else if (raw && typeof raw === "object") {
+      const obj = raw as Record<string, unknown>;
+      const nestedArray =
+        (Array.isArray(obj.transactions) && obj.transactions) ||
+        (Array.isArray(obj.output) && obj.output) ||
+        (Array.isArray(obj.Output) && obj.Output) ||
+        (Array.isArray(obj.data) && obj.data) ||
+        null;
+      entries = nestedArray
+        ? (nestedArray as Array<Record<string, unknown>>)
+        : [obj];
+    }
 
     const valid = entries
       .map((entry) => {
@@ -320,7 +403,8 @@ export const AltumTransactionService = {
 
   /**
    * 0-credits beschikbaarheids- & datumcheck via Altum AI `POST /v2/transaction/ping`.
-   * Retourneert de laatste geregistreerde transactiedatum (YYYY-MM-DD) zonder koopsom.
+   * Controleert of een Kadaster-transactie beschikbaar is en retourneert uitsluitend
+   * een geverifieerde historische transactiedatum (nooit een geëchode peildatum).
    */
   async ping(
     input: AltumAddressInput,
@@ -334,7 +418,7 @@ export const AltumTransactionService = {
       return local;
     }
 
-    const cacheKey = `cache:altum:ping:v2:${mode}:${code}`;
+    const cacheKey = `cache:altum:ping:v3:${mode}:${code}`;
     const cached = await getCachedJson<AltumPingResult>(cacheKey);
     if (cached) {
       const hit: AltumPingResult = {
@@ -357,6 +441,8 @@ export const AltumTransactionService = {
 
   /**
    * Rate-limited batch-ping voor max. 50 percelen tegelijk.
+   * Detecteert daarnaast of een live ping-batch voor alle panden exact dezelfde
+   * database-peildatum retourneert en voorkomt dat die onterecht als verkoopdatum wordt getoond.
    */
   async pingBatch(
     inputs: AltumAddressInput[],
@@ -381,6 +467,30 @@ export const AltumTransactionService = {
         })
       )
     );
+
+    // Extra vangnet in live-modus: als >= 3 verschillende percelen in één batch exact
+    // dezelfde ping-datum teruggeven (bijv. maandelijkse Kadaster-snapshotdatum van Altum),
+    // is dit een algemene peildatum en niet de individuele verkoopdatum van elk pand.
+    if (getAltumMode() === "live") {
+      const datedEntries = Array.from(out.values()).filter(
+        (r) => r.latestTransactiedatum != null
+      );
+      if (datedEntries.length >= 3) {
+        const uniqueDates = new Set(
+          datedEntries.map((r) => r.latestTransactiedatum)
+        );
+        if (uniqueDates.size === 1) {
+          for (const entry of datedEntries) {
+            const sanitized: AltumPingResult = {
+              ...entry,
+              latestTransactiedatum: null,
+            };
+            out.set(entry.kadastraleAanduiding, sanitized);
+            localPingCache.set(entry.kadastraleAanduiding, sanitized);
+          }
+        }
+      }
+    }
 
     return out;
   },
