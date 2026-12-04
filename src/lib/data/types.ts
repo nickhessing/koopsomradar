@@ -40,6 +40,22 @@ export interface PortfolioParcelItem {
   perceelOppervlakteM2: number | null;
   /** Gebruiksoppervlakte / binnenruimte in m² (BAG verblijfsobject) */
   woonOppervlakteM2: number | null;
+  /** Officieel 16-cijferig BAG verblijfsobject-ID */
+  bagVerblijfsobjectId?: string | null;
+  /** Bouwjaar uit BAG pand */
+  bouwjaar?: number | null;
+  /** Gebruiksdoel uit BAG (bijv. woonfunctie) */
+  gebruiksdoel?: string | null;
+  /** Woning-/gebouwtype uit RVO EP-Online */
+  woningtype?: string | null;
+  /** Officieel Nederlands energielabel (A++++ t/m G) uit RVO EP-Online */
+  energielabel?: string | null;
+  /** Geldigheidsdatum energielabel (ISO YYYY-MM-DD) */
+  energielabelGeldigTot?: string | null;
+  /** Feitelijke perceelomschrijving op basis van BAG, BRK & EP-Online */
+  omschrijving?: string | null;
+  /** Tijdstip laatste centrale database-verrijking */
+  enrichedAt?: string | null;
   centroidLngLat: [number, number];
   centroidMercator: { x: number; y: number };
   /** Uitsluitend gevuld indien door deze gebruiker ontgrendeld (eurocenten) */
@@ -66,6 +82,7 @@ export interface FollowParcelInput {
   bagAdres?: string | null;
   postcode?: string | null;
   huisnummer?: string | null;
+  bagVerblijfsobjectId?: string | null;
   perceelOppervlakteM2?: number | null;
   woonOppervlakteM2?: number | null;
   centroidMercator: { x: number; y: number };
@@ -77,6 +94,7 @@ export interface BulkUnlockParcelInput {
   bagAdres?: string | null;
   postcode?: string | null;
   huisnummer?: string | null;
+  bagVerblijfsobjectId?: string | null;
   perceelOppervlakteM2?: number | null;
   woonOppervlakteM2?: number | null;
   centroidMercator?: { x: number; y: number };
@@ -92,6 +110,12 @@ export interface BulkUnlockItemResult {
   rechtensituatieDatum: string | null;
   perceelOppervlakteM2?: number | null;
   woonOppervlakteM2?: number | null;
+  bouwjaar?: number | null;
+  gebruiksdoel?: string | null;
+  woningtype?: string | null;
+  energielabel?: string | null;
+  energielabelGeldigTot?: string | null;
+  omschrijving?: string | null;
   error?: string;
 }
 

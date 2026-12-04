@@ -165,17 +165,27 @@ export function KaartExplorer() {
         transactiedatum: string | null;
         perceelOppervlakteM2?: number | null;
         woonOppervlakteM2?: number | null;
+        bouwjaar?: number | null;
+        gebruiksdoel?: string | null;
+        woningtype?: string | null;
+        energielabel?: string | null;
+        energielabelGeldigTot?: string | null;
+        omschrijving?: string | null;
       }
     >
   >({});
 
-  // Verrijk geselecteerde percelen automatisch met perceel-m² (BRK) en binnenruimte-m² (BAG)
+  // Verrijk geselecteerde percelen automatisch database-first (perceel-m², binnenruimte-m²,
+  // bouwjaar, energielabel, woningtype, samenvattingstekst & laatste transactiedatum)
   const requestedSurfaceCodesRef = React.useRef<Set<string>>(new Set());
   React.useEffect(() => {
     const missing: SelectedParcel[] = [];
     for (const p of selectedMap.values()) {
       if (
-        (p.oppervlakte == null || p.woonOppervlakteM2 == null) &&
+        (p.oppervlakte == null ||
+          p.woonOppervlakteM2 == null ||
+          p.energielabel === undefined ||
+          p.omschrijving === undefined) &&
         !requestedSurfaceCodesRef.current.has(p.kadastraleAanduiding)
       ) {
         missing.push(p);
@@ -217,6 +227,14 @@ export function KaartExplorer() {
               bagAdres?: string | null;
               postcode?: string | null;
               huisnummer?: string | null;
+              bagVerblijfsobjectId?: string | null;
+              bouwjaar?: number | null;
+              gebruiksdoel?: string | null;
+              woningtype?: string | null;
+              energielabel?: string | null;
+              energielabelGeldigTot?: string | null;
+              omschrijving?: string | null;
+              latestTransactiedatum?: string | null;
             }>;
           } | null
         ) => {
@@ -232,10 +250,25 @@ export function KaartExplorer() {
               const nextAdres = cur.bagAdres ?? r.bagAdres ?? undefined;
               const nextPc = cur.postcode ?? r.postcode ?? undefined;
               const nextNr = cur.huisnummer ?? r.huisnummer ?? undefined;
+              const nextVbo =
+                cur.adresseerbaarobjectId ?? r.bagVerblijfsobjectId ?? undefined;
+              const nextBouwjaar = cur.bouwjaar ?? r.bouwjaar ?? null;
+              const nextDoel = cur.gebruiksdoel ?? r.gebruiksdoel ?? null;
+              const nextType = cur.woningtype ?? r.woningtype ?? null;
+              const nextLabel = cur.energielabel ?? r.energielabel ?? null;
+              const nextValid =
+                cur.energielabelGeldigTot ?? r.energielabelGeldigTot ?? null;
+              const nextDesc = cur.omschrijving ?? r.omschrijving ?? null;
+              const nextTx =
+                cur.latestTransactiedatum ?? r.latestTransactiedatum ?? null;
               if (
                 nextOpp !== cur.oppervlakte ||
                 nextWoon !== cur.woonOppervlakteM2 ||
-                nextAdres !== cur.bagAdres
+                nextAdres !== cur.bagAdres ||
+                nextLabel !== cur.energielabel ||
+                nextDesc !== cur.omschrijving ||
+                nextBouwjaar !== cur.bouwjaar ||
+                nextTx !== cur.latestTransactiedatum
               ) {
                 changed = true;
                 next.set(r.kadastraleAanduiding, {
@@ -245,6 +278,14 @@ export function KaartExplorer() {
                   bagAdres: nextAdres,
                   postcode: nextPc,
                   huisnummer: nextNr,
+                  adresseerbaarobjectId: nextVbo,
+                  bouwjaar: nextBouwjaar,
+                  gebruiksdoel: nextDoel,
+                  woningtype: nextType,
+                  energielabel: nextLabel,
+                  energielabelGeldigTot: nextValid,
+                  omschrijving: nextDesc,
+                  latestTransactiedatum: nextTx,
                 });
               }
             }
@@ -383,6 +424,15 @@ export function KaartExplorer() {
             unlocked.perceelOppervlakteM2 ?? sel?.oppervlakte ?? null,
           woonOppervlakteM2:
             unlocked.woonOppervlakteM2 ?? sel?.woonOppervlakteM2 ?? null,
+          bouwjaar: unlocked.bouwjaar ?? sel?.bouwjaar ?? null,
+          gebruiksdoel: unlocked.gebruiksdoel ?? sel?.gebruiksdoel ?? null,
+          woningtype: unlocked.woningtype ?? sel?.woningtype ?? null,
+          energielabel: unlocked.energielabel ?? sel?.energielabel ?? null,
+          energielabelGeldigTot:
+            unlocked.energielabelGeldigTot ??
+            sel?.energielabelGeldigTot ??
+            null,
+          omschrijving: unlocked.omschrijving ?? sel?.omschrijving ?? null,
           centroidLngLat: sel?.centroidLngLat ?? [4.8937, 52.3733],
           centroidMercator:
             sel?.centroidMercator ?? lngLatToWebMercator(4.8937, 52.3733),
@@ -408,6 +458,33 @@ export function KaartExplorer() {
             map[code].woonOppervlakteM2 ??
             unlocked.woonOppervlakteM2 ??
             sel?.woonOppervlakteM2 ??
+            null,
+          bouwjaar:
+            map[code].bouwjaar ?? unlocked.bouwjaar ?? sel?.bouwjaar ?? null,
+          gebruiksdoel:
+            map[code].gebruiksdoel ??
+            unlocked.gebruiksdoel ??
+            sel?.gebruiksdoel ??
+            null,
+          woningtype:
+            map[code].woningtype ??
+            unlocked.woningtype ??
+            sel?.woningtype ??
+            null,
+          energielabel:
+            map[code].energielabel ??
+            unlocked.energielabel ??
+            sel?.energielabel ??
+            null,
+          energielabelGeldigTot:
+            map[code].energielabelGeldigTot ??
+            unlocked.energielabelGeldigTot ??
+            sel?.energielabelGeldigTot ??
+            null,
+          omschrijving:
+            unlocked.omschrijving ??
+            map[code].omschrijving ??
+            sel?.omschrijving ??
             null,
           unlockedKoopsomCents:
             map[code].unlockedKoopsomCents ?? unlocked.koopsomCents,
@@ -1022,6 +1099,7 @@ export function KaartExplorer() {
               bagAdres: parcel.bagAdres ?? null,
               postcode: parcel.postcode ?? null,
               huisnummer: parcel.huisnummer ?? null,
+              bagVerblijfsobjectId: parcel.adresseerbaarobjectId ?? null,
               perceelOppervlakteM2: parcel.oppervlakte ?? null,
               woonOppervlakteM2: parcel.woonOppervlakteM2 ?? null,
               centroidMercator: parcel.centroidMercator,
@@ -1048,6 +1126,7 @@ export function KaartExplorer() {
         bagAdres: p.bagAdres ?? null,
         postcode: p.postcode ?? null,
         huisnummer: p.huisnummer ?? null,
+        bagVerblijfsobjectId: p.adresseerbaarobjectId ?? null,
         perceelOppervlakteM2: p.oppervlakte ?? null,
         woonOppervlakteM2: p.woonOppervlakteM2 ?? null,
         centroidMercator: p.centroidMercator,
@@ -1064,6 +1143,12 @@ export function KaartExplorer() {
                   transactiedatum: item.transactiedatum,
                   perceelOppervlakteM2: item.perceelOppervlakteM2,
                   woonOppervlakteM2: item.woonOppervlakteM2,
+                  bouwjaar: item.bouwjaar,
+                  gebruiksdoel: item.gebruiksdoel,
+                  woningtype: item.woningtype,
+                  energielabel: item.energielabel,
+                  energielabelGeldigTot: item.energielabelGeldigTot,
+                  omschrijving: item.omschrijving,
                 };
               }
             }

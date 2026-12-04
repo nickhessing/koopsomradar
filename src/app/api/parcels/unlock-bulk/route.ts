@@ -9,6 +9,7 @@ const ParcelMetadataSchema = z.object({
   bagAdres: z.string().max(255).nullable().optional(),
   postcode: z.string().max(16).nullable().optional(),
   huisnummer: z.string().max(32).nullable().optional(),
+  bagVerblijfsobjectId: z.string().max(64).nullable().optional(),
   perceelOppervlakteM2: z.number().finite().positive().nullable().optional(),
   woonOppervlakteM2: z.number().finite().positive().nullable().optional(),
   centroidMercator: z
@@ -54,6 +55,7 @@ export async function POST(request: NextRequest) {
             bagAdres: p.bagAdres ?? null,
             postcode: p.postcode ?? null,
             huisnummer: p.huisnummer ?? null,
+            bagVerblijfsobjectId: p.bagVerblijfsobjectId ?? null,
             perceelOppervlakteM2: p.perceelOppervlakteM2 ?? null,
             woonOppervlakteM2: p.woonOppervlakteM2 ?? null,
             centroidMercator:

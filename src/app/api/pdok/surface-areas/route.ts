@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { enrichParcelsSurfaceAreasBatch } from "@/lib/pdok/surface-area";
+import { getPortfolioRepository } from "@/lib/data/repository";
+import { enrichParcelsDatabaseFirst } from "@/lib/parcels/enrichment";
+import { lngLatToWebMercator } from "@/lib/utils";
 
 const SurfaceAreaItemSchema = z.object({
   kadastraleAanduiding: z.string().trim().min(3).max(64),
@@ -21,8 +23,11 @@ const SurfaceAreaBatchSchema = z.object({
 });
 
 /**
- * Verrijkt één of meerdere percelen met officiële perceel-m² (Kadaster BRK)
- * en binnenruimte/woonoppervlakte-m² (BAG verblijfsobject).
+ * Database-first perceelverrijking (gedeeld over alle gebruikers):
+ * 1. Leest eerst centraal opgeslagen kenmerken uit `parcels` (0 externe calls bij hit).
+ * 2. Haalt ontbrekende gegevens eenmalig gratis op via PDOK BRK + BAG WFS,
+ *    RVO EP-Online (energielabel + woningtype) en Altum 0-credit ping (transactiedatum).
+ * 3. Slaat de resultaten centraal op in `parcels` voor deze én alle volgende gebruikers.
  */
 export async function POST(request: NextRequest) {
   try {
@@ -30,15 +35,51 @@ export async function POST(request: NextRequest) {
     const parsed = SurfaceAreaBatchSchema.safeParse(json);
     if (!parsed.success) {
       return NextResponse.json(
-        { error: "Ongeldig oppervlakte-verzoek", details: parsed.error.flatten() },
+        { error: "Ongeldig verrijkingsverzoek", details: parsed.error.flatten() },
         { status: 400 }
       );
     }
 
-    const enrichedMap = await enrichParcelsSurfaceAreasBatch(
-      parsed.data.parcels,
-      request.signal
+    const repo = await getPortfolioRepository();
+    const codes = parsed.data.parcels.map((p) => p.kadastraleAanduiding);
+    const existingSharedMap = await repo.getSharedParcelsByCodes(codes);
+
+    const enrichedMap = await enrichParcelsDatabaseFirst(
+      parsed.data.parcels.map((p) => ({
+        kadastraleAanduiding: p.kadastraleAanduiding,
+        bagAdres: p.bagAdres ?? null,
+        postcode: p.postcode ?? null,
+        huisnummer: p.huisnummer ?? null,
+        bagVerblijfsobjectId: p.adresseerbaarobjectId ?? null,
+        centroidLngLat: p.centroidLngLat ?? null,
+        perceelOppervlakteM2: p.perceelOppervlakteM2 ?? null,
+        woonOppervlakteM2: p.woonOppervlakteM2 ?? null,
+      })),
+      existingSharedMap,
+      { includeTransactionPing: true, signal: request.signal }
     );
+
+    // Sla nieuw verrijkte percelen direct gedeeld op in de database
+    const inputByCode = new Map(
+      parsed.data.parcels.map((p) => [
+        p.kadastraleAanduiding.trim().toUpperCase(),
+        p,
+      ])
+    );
+    const toPersist = Array.from(enrichedMap.values())
+      .filter((r) => !r.fromDatabaseCache)
+      .map((r) => {
+        const src = inputByCode.get(r.kadastraleAanduiding);
+        const centroidMercator = src?.centroidLngLat
+          ? lngLatToWebMercator(src.centroidLngLat[0], src.centroidLngLat[1])
+          : null;
+        return { ...r, centroidMercator };
+      });
+    if (toPersist.length > 0) {
+      await repo.upsertSharedParcelEnrichment(toPersist).catch(() => {
+        // Negeer incidentele DB-schrijffout zodat het client-antwoord altijd slaagt
+      });
+    }
 
     return NextResponse.json(
       { results: Array.from(enrichedMap.values()) },
@@ -54,7 +95,7 @@ export async function POST(request: NextRequest) {
       return new NextResponse(null, { status: 499 });
     }
     return NextResponse.json(
-      { error: "Ophalen van perceel- en woonoppervlakte mislukt", results: [] },
+      { error: "Ophalen van perceelkenmerken mislukt", results: [] },
       { status: 502 }
     );
   }

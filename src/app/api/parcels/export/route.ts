@@ -41,6 +41,11 @@ export async function GET() {
       "BAG adres",
       "Postcode",
       "Huisnummer",
+      "Energielabel",
+      "Label geldig tot",
+      "Bouwjaar",
+      "Woningtype",
+      "Gebruiksdoel",
       "Perceel (m²)",
       "Binnenruimte (m²)",
       "Koopsom (EUR)",
@@ -51,6 +56,7 @@ export async function GET() {
       "Rechtensituatie datum",
       "Nieuwe mutatie",
       "Gevolgd sinds",
+      "Omschrijving",
     ];
 
     const rows = parcels.map((p) => {
@@ -70,6 +76,11 @@ export async function GET() {
         p.bagAdres ?? "",
         p.postcode ?? "",
         p.huisnummer ?? "",
+        p.energielabel ?? "",
+        p.energielabelGeldigTot ?? "",
+        p.bouwjaar ?? "",
+        p.woningtype ?? "",
+        p.gebruiksdoel ?? "",
         p.perceelOppervlakteM2 ?? "",
         p.woonOppervlakteM2 ?? "",
         euros != null ? euros.toFixed(2).replace(".", ",") : "",
@@ -80,6 +91,7 @@ export async function GET() {
         p.unlockedRechtensituatieDatum ?? "",
         p.hasUnreadMutation ? "Ja (nieuwe transactie/mutatie)" : "Nee",
         p.followedAt ? p.followedAt.slice(0, 10) : "",
+        p.omschrijving ?? "",
       ];
     });
 

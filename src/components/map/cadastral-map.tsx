@@ -67,6 +67,7 @@ import {
   saveMapView,
   syncUrlWithMapView,
 } from "@/lib/map-preferences";
+import { EnergyLabelBadge } from "@/components/ui";
 
 export interface CadastralMapHandle {
   flyTo: (center: [number, number], zoom?: number) => void;
@@ -117,6 +118,9 @@ interface HoveredInfo {
   gemeente?: string;
   perceelOppervlakteM2?: number | null;
   woonOppervlakteM2?: number | null;
+  energielabel?: string | null;
+  energielabelGeldigTot?: string | null;
+  bouwjaar?: number | null;
   unlockedKoopsomCents?: number | null;
   unlockedTransactiedatum?: string | null;
   latestTransactiedatum?: string | null;
@@ -738,6 +742,10 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               woonOppervlakteM2:
                 portfolioEntry?.woonOppervlakteM2 ??
                 (propWoonM2 > 0 ? propWoonM2 : null),
+              energielabel: portfolioEntry?.energielabel ?? null,
+              energielabelGeldigTot:
+                portfolioEntry?.energielabelGeldigTot ?? null,
+              bouwjaar: portfolioEntry?.bouwjaar ?? null,
               unlockedKoopsomCents:
                 portfolioEntry?.unlockedKoopsomCents ??
                 (koopsomCents > 0 ? koopsomCents : null),
@@ -831,6 +839,10 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
                   portfolioEntry?.perceelOppervlakteM2 ??
                   null,
                 woonOppervlakteM2: portfolioEntry?.woonOppervlakteM2 ?? null,
+                energielabel: portfolioEntry?.energielabel ?? null,
+                energielabelGeldigTot:
+                  portfolioEntry?.energielabelGeldigTot ?? null,
+                bouwjaar: portfolioEntry?.bouwjaar ?? null,
                 unlockedKoopsomCents: portfolioEntry?.unlockedKoopsomCents ?? null,
                 unlockedTransactiedatum:
                   portfolioEntry?.unlockedTransactiedatum ?? null,
@@ -1343,9 +1355,18 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               <span className="font-mono text-[11px] font-medium text-slate-900">
                 {hoveredInfo.kadastraleAanduiding}
               </span>
+              <EnergyLabelBadge
+                label={hoveredInfo.energielabel}
+                validUntil={hoveredInfo.energielabelGeldigTot}
+              />
               {hoveredInfo.gemeente && (
                 <span className="text-slate-500">{hoveredInfo.gemeente}</span>
               )}
+              {hoveredInfo.bouwjaar ? (
+                <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                  {hoveredInfo.bouwjaar}
+                </span>
+              ) : null}
               {hoveredInfo.perceelOppervlakteM2 ? (
                 <span className="font-mono text-[11px] text-slate-500 tabular-nums">
                   Perceel {formatAreaM2(hoveredInfo.perceelOppervlakteM2)}

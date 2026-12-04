@@ -63,6 +63,18 @@ export interface SelectedParcel {
   huisnummer?: string;
   /** Laatste geregistreerde transactiedatum (YYYY-MM-DD) via Altum ping */
   latestTransactiedatum?: string | null;
+  /** Bouwjaar uit BAG pand */
+  bouwjaar?: number | null;
+  /** BAG gebruiksdoel (bijv. woonfunctie) */
+  gebruiksdoel?: string | null;
+  /** Woning-/gebouwtype (RVO EP-Online) */
+  woningtype?: string | null;
+  /** Officieel Nederlands energielabel (A++++ t/m G) */
+  energielabel?: string | null;
+  /** Vervaldatum energielabel (ISO YYYY-MM-DD) */
+  energielabelGeldigTot?: string | null;
+  /** Gegenereerde feitelijke perceelomschrijving */
+  omschrijving?: string | null;
   centroidLngLat: [number, number];
   centroidMercator: { x: number; y: number };
   selectedAt: number;

@@ -48,4 +48,8 @@ export {
   TimelinePlaybackHud,
   type TimelinePlaybackHudProps,
 } from "./timeline-playback-hud";
+export {
+  EnergyLabelBadge,
+  type EnergyLabelBadgeProps,
+} from "./energy-label-badge";
 

@@ -3,8 +3,12 @@ import pLimit from "p-limit";
 import { prisma } from "@/lib/prisma";
 import { getRuntimeDatabaseUrl } from "@/lib/env";
 import { KadasterService } from "@/lib/kadaster/service";
-import { AltumTransactionService } from "@/lib/altum/service";
-import { enrichParcelsSurfaceAreasBatch } from "@/lib/pdok/surface-area";
+import {
+  buildParcelSummaryText,
+  enrichParcelsDatabaseFirst,
+  type CachedParcelEnrichmentRecord,
+  type EnrichedParcelData,
+} from "@/lib/parcels/enrichment";
 import { DEMO_USER_ID } from "@/lib/auth/session";
 import { lngLatToWebMercator, webMercatorToLngLat } from "@/lib/utils";
 import {
@@ -32,6 +36,16 @@ export class AppError extends Error {
 
 export interface PortfolioRepository {
   getAccountSummary(userId: string): Promise<UserAccountSummary>;
+  getSharedParcelsByCodes(
+    codes: string[]
+  ): Promise<Map<string, CachedParcelEnrichmentRecord>>;
+  upsertSharedParcelEnrichment(
+    items: Array<
+      EnrichedParcelData & {
+        centroidMercator?: { x: number; y: number } | null;
+      }
+    >
+  ): Promise<void>;
   followParcels(
     userId: string,
     parcels: FollowParcelInput[]
@@ -65,8 +79,16 @@ interface RawPortfolioRow {
   bag_adres: string | null;
   postcode: string | null;
   huisnummer: string | null;
+  bag_verblijfsobject_id: string | null;
   perceel_oppervlakte_m2: number | null;
   woon_oppervlakte_m2: number | null;
+  bouwjaar: number | null;
+  gebruiksdoel: string | null;
+  woningtype: string | null;
+  energielabel: string | null;
+  energielabel_geldig_tot: Date | string | null;
+  omschrijving: string | null;
+  enriched_at: Date | string | null;
   cx_3857: number;
   cy_3857: number;
   unlocked_koopsom: bigint | number | null;
@@ -77,6 +99,25 @@ interface RawPortfolioRow {
   is_followed: boolean;
   has_unread_mutation: boolean;
   followed_at: Date | string | null;
+}
+
+interface RawSharedEnrichmentRow {
+  kadastrale_aanduiding: string;
+  bag_adres: string | null;
+  postcode: string | null;
+  huisnummer: string | null;
+  bag_verblijfsobject_id: string | null;
+  perceel_oppervlakte_m2: number | null;
+  woon_oppervlakte_m2: number | null;
+  bouwjaar: number | null;
+  gebruiksdoel: string | null;
+  woningtype: string | null;
+  energielabel: string | null;
+  energielabel_geldig_tot: Date | string | null;
+  omschrijving: string | null;
+  latest_transactiedatum: Date | string | null;
+  enriched_at: Date | string | null;
+  last_checked_at: Date | string | null;
 }
 
 function toIsoDate(val: Date | string | null | undefined): string | null {
@@ -102,12 +143,20 @@ function mapRawRowToItem(row: RawPortfolioRow): PortfolioParcelItem {
     bagAdres: row.bag_adres,
     postcode: row.postcode,
     huisnummer: row.huisnummer,
+    bagVerblijfsobjectId: row.bag_verblijfsobject_id,
     perceelOppervlakteM2:
       row.perceel_oppervlakte_m2 != null
         ? Number(row.perceel_oppervlakte_m2)
         : null,
     woonOppervlakteM2:
       row.woon_oppervlakte_m2 != null ? Number(row.woon_oppervlakte_m2) : null,
+    bouwjaar: row.bouwjaar != null ? Number(row.bouwjaar) : null,
+    gebruiksdoel: row.gebruiksdoel,
+    woningtype: row.woningtype,
+    energielabel: row.energielabel,
+    energielabelGeldigTot: toIsoDate(row.energielabel_geldig_tot),
+    omschrijving: row.omschrijving,
+    enrichedAt: toIsoDateTime(row.enriched_at),
     centroidMercator: { x, y },
     centroidLngLat: webMercatorToLngLat(x, y),
     unlockedKoopsomCents:
@@ -122,26 +171,34 @@ function mapRawRowToItem(row: RawPortfolioRow): PortfolioParcelItem {
   };
 }
 
-let surfaceAreaColumnsEnsured = false;
+let enrichmentColumnsEnsured = false;
 
 class PrismaPostGisRepository implements PortfolioRepository {
-  private async ensureSurfaceAreaColumns() {
-    if (surfaceAreaColumnsEnsured) return;
+  private async ensureEnrichmentColumns() {
+    if (enrichmentColumnsEnsured) return;
     try {
       await prisma.$executeRaw`
         ALTER TABLE parcels
+        ADD COLUMN IF NOT EXISTS bag_verblijfsobject_id TEXT,
         ADD COLUMN IF NOT EXISTS perceel_oppervlakte_m2 INTEGER,
-        ADD COLUMN IF NOT EXISTS woon_oppervlakte_m2 INTEGER
+        ADD COLUMN IF NOT EXISTS woon_oppervlakte_m2 INTEGER,
+        ADD COLUMN IF NOT EXISTS bouwjaar INTEGER,
+        ADD COLUMN IF NOT EXISTS gebruiksdoel TEXT,
+        ADD COLUMN IF NOT EXISTS woningtype TEXT,
+        ADD COLUMN IF NOT EXISTS energielabel TEXT,
+        ADD COLUMN IF NOT EXISTS energielabel_geldig_tot DATE,
+        ADD COLUMN IF NOT EXISTS omschrijving TEXT,
+        ADD COLUMN IF NOT EXISTS enriched_at TIMESTAMPTZ
       `;
     } catch {
       // Kolommen bestaan mogelijk al of DB-rol heeft beperkte DDL-rechten
     } finally {
-      surfaceAreaColumnsEnsured = true;
+      enrichmentColumnsEnsured = true;
     }
   }
 
   private async ensureUserExists(userId: string) {
-    await this.ensureSurfaceAreaColumns();
+    await this.ensureEnrichmentColumns();
     await prisma.$executeRaw`
       INSERT INTO users (id, email, name, credits_balance, subscription_tier)
       VALUES (${userId}::uuid, ${`demo-${userId.slice(0, 8)}@koopsomradar.nl`}, 'Demo Gebruiker', 15, 'pro'::subscription_tier)
@@ -175,6 +232,141 @@ class PrismaPostGisRepository implements PortfolioRepository {
       storageMode: "postgis",
       kadasterMode: KadasterService.getMode(),
     };
+  }
+
+  async getSharedParcelsByCodes(
+    codes: string[]
+  ): Promise<Map<string, CachedParcelEnrichmentRecord>> {
+    const normalized = Array.from(
+      new Set(codes.map((c) => c.trim().toUpperCase()).filter(Boolean))
+    );
+    const map = new Map<string, CachedParcelEnrichmentRecord>();
+    if (normalized.length === 0) return map;
+
+    await this.ensureEnrichmentColumns();
+    const rows = await prisma.$queryRaw<RawSharedEnrichmentRow[]>`
+      SELECT
+        p.kadastrale_aanduiding,
+        p.bag_adres,
+        p.postcode,
+        p.huisnummer,
+        p.bag_verblijfsobject_id,
+        p.perceel_oppervlakte_m2,
+        p.woon_oppervlakte_m2,
+        p.bouwjaar,
+        p.gebruiksdoel,
+        p.woningtype,
+        p.energielabel,
+        p.energielabel_geldig_tot,
+        p.omschrijving,
+        p.latest_transactiedatum,
+        p.enriched_at,
+        p.last_checked_at
+      FROM parcels p
+      WHERE UPPER(p.kadastrale_aanduiding) = ANY(${normalized}::text[])
+    `;
+
+    for (const r of rows) {
+      const key = r.kadastrale_aanduiding.trim().toUpperCase();
+      map.set(key, {
+        kadastraleAanduiding: key,
+        bagAdres: r.bag_adres,
+        postcode: r.postcode,
+        huisnummer: r.huisnummer,
+        bagVerblijfsobjectId: r.bag_verblijfsobject_id,
+        perceelOppervlakteM2:
+          r.perceel_oppervlakte_m2 != null
+            ? Number(r.perceel_oppervlakte_m2)
+            : null,
+        woonOppervlakteM2:
+          r.woon_oppervlakte_m2 != null ? Number(r.woon_oppervlakte_m2) : null,
+        bouwjaar: r.bouwjaar != null ? Number(r.bouwjaar) : null,
+        gebruiksdoel: r.gebruiksdoel,
+        woningtype: r.woningtype,
+        energielabel: r.energielabel,
+        energielabelGeldigTot: toIsoDate(r.energielabel_geldig_tot),
+        omschrijving: r.omschrijving,
+        latestTransactiedatum: toIsoDate(r.latest_transactiedatum),
+        enrichedAt: toIsoDateTime(r.enriched_at),
+        lastCheckedAt: toIsoDateTime(r.last_checked_at),
+      });
+    }
+    return map;
+  }
+
+  async upsertSharedParcelEnrichment(
+    items: Array<
+      EnrichedParcelData & {
+        centroidMercator?: { x: number; y: number } | null;
+      }
+    >
+  ): Promise<void> {
+    if (items.length === 0) return;
+    await this.ensureEnrichmentColumns();
+    const defaultMercator = lngLatToWebMercator(4.8937, 52.3733);
+
+    await prisma.$transaction(async (tx) => {
+      for (const item of items) {
+        if (item.fromDatabaseCache) continue;
+        const pt = item.centroidMercator ?? defaultMercator;
+        await tx.$executeRaw`
+          INSERT INTO parcels (
+            kadastrale_aanduiding,
+            bag_adres,
+            postcode,
+            huisnummer,
+            bag_verblijfsobject_id,
+            perceel_oppervlakte_m2,
+            woon_oppervlakte_m2,
+            bouwjaar,
+            gebruiksdoel,
+            woningtype,
+            energielabel,
+            energielabel_geldig_tot,
+            omschrijving,
+            enriched_at,
+            latest_transactiedatum,
+            last_checked_at,
+            centroid
+          )
+          VALUES (
+            ${item.kadastraleAanduiding},
+            ${item.bagAdres},
+            ${item.postcode},
+            ${item.huisnummer},
+            ${item.bagVerblijfsobjectId},
+            ${item.perceelOppervlakteM2},
+            ${item.woonOppervlakteM2},
+            ${item.bouwjaar},
+            ${item.gebruiksdoel},
+            ${item.woningtype},
+            ${item.energielabel},
+            ${item.energielabelGeldigTot}::date,
+            ${item.omschrijving},
+            ${item.enrichedAt}::timestamptz,
+            ${item.latestTransactiedatum}::date,
+            ${item.lastCheckedAt}::timestamptz,
+            ST_SetSRID(ST_MakePoint(${pt.x}, ${pt.y}), 3857)
+          )
+          ON CONFLICT (kadastrale_aanduiding) DO UPDATE SET
+            bag_adres = COALESCE(EXCLUDED.bag_adres, parcels.bag_adres),
+            postcode = COALESCE(EXCLUDED.postcode, parcels.postcode),
+            huisnummer = COALESCE(EXCLUDED.huisnummer, parcels.huisnummer),
+            bag_verblijfsobject_id = COALESCE(EXCLUDED.bag_verblijfsobject_id, parcels.bag_verblijfsobject_id),
+            perceel_oppervlakte_m2 = COALESCE(EXCLUDED.perceel_oppervlakte_m2, parcels.perceel_oppervlakte_m2),
+            woon_oppervlakte_m2 = COALESCE(EXCLUDED.woon_oppervlakte_m2, parcels.woon_oppervlakte_m2),
+            bouwjaar = COALESCE(EXCLUDED.bouwjaar, parcels.bouwjaar),
+            gebruiksdoel = COALESCE(EXCLUDED.gebruiksdoel, parcels.gebruiksdoel),
+            woningtype = COALESCE(EXCLUDED.woningtype, parcels.woningtype),
+            energielabel = COALESCE(EXCLUDED.energielabel, parcels.energielabel),
+            energielabel_geldig_tot = COALESCE(EXCLUDED.energielabel_geldig_tot, parcels.energielabel_geldig_tot),
+            omschrijving = COALESCE(EXCLUDED.omschrijving, parcels.omschrijving),
+            enriched_at = COALESCE(EXCLUDED.enriched_at, parcels.enriched_at),
+            latest_transactiedatum = COALESCE(EXCLUDED.latest_transactiedatum, parcels.latest_transactiedatum),
+            last_checked_at = COALESCE(EXCLUDED.last_checked_at, parcels.last_checked_at)
+        `;
+      }
+    });
   }
 
   async followParcels(
@@ -219,51 +411,30 @@ class PrismaPostGisRepository implements PortfolioRepository {
       );
     }
 
-    // Verrijk ontbrekende perceel- en binnenruimte-m² automatisch via PDOK BRK + BAG
-    const enrichedSurfaceMap = await enrichParcelsSurfaceAreasBatch(
+    // Database-first verrijking (gedeeld over alle gebruikers): haalt alleen ontbrekende
+    // BAG-, EP-Online- en Altum-gegevens gratis op en slaat ze centraal op in `parcels`.
+    const existingSharedMap = await this.getSharedParcelsByCodes(codes);
+    const enrichedMap = await enrichParcelsDatabaseFirst(
       deduped.map((item) => ({
         kadastraleAanduiding: item.kadastraleAanduiding,
         bagAdres: item.bagAdres,
         postcode: item.postcode,
         huisnummer: item.huisnummer,
+        bagVerblijfsobjectId: item.bagVerblijfsobjectId,
         centroidLngLat:
           item.centroidLngLat ??
           webMercatorToLngLat(item.centroidMercator.x, item.centroidMercator.y),
         perceelOppervlakteM2: item.perceelOppervlakteM2,
         woonOppervlakteM2: item.woonOppervlakteM2,
-      }))
-    );
-
-    // 0-credits transactiedatum-check via Altum AI (`POST /v2/transaction/ping`)
-    const altumPingMap = await AltumTransactionService.pingBatch(
-      deduped.map((item) => {
-        const surf = enrichedSurfaceMap.get(
-          item.kadastraleAanduiding.toUpperCase()
-        );
-        return {
-          kadastraleAanduiding: item.kadastraleAanduiding,
-          bagAdres: item.bagAdres ?? surf?.bagAdres ?? null,
-          postcode: item.postcode ?? surf?.postcode ?? null,
-          huisnummer: item.huisnummer ?? surf?.huisnummer ?? null,
-        };
-      })
+      })),
+      existingSharedMap,
+      { includeTransactionPing: true }
     );
 
     await prisma.$transaction(async (tx) => {
       for (const item of deduped) {
         const { x, y } = item.centroidMercator;
-        const surf = enrichedSurfaceMap.get(
-          item.kadastraleAanduiding.toUpperCase()
-        );
-        const pingHit = altumPingMap.get(item.kadastraleAanduiding.toUpperCase());
-        const perceelM2 =
-          item.perceelOppervlakteM2 ?? surf?.perceelOppervlakteM2 ?? null;
-        const woonM2 =
-          item.woonOppervlakteM2 ?? surf?.woonOppervlakteM2 ?? null;
-        const bagAdres = item.bagAdres ?? surf?.bagAdres ?? null;
-        const postcode = item.postcode ?? surf?.postcode ?? null;
-        const huisnummer = item.huisnummer ?? surf?.huisnummer ?? null;
-        const latestTxDate = pingHit?.latestTransactiedatum ?? null;
+        const enriched = enrichedMap.get(item.kadastraleAanduiding.toUpperCase());
 
         const parcelRows = await tx.$queryRaw<{ id: string }[]>`
           INSERT INTO parcels (
@@ -271,28 +442,55 @@ class PrismaPostGisRepository implements PortfolioRepository {
             bag_adres,
             postcode,
             huisnummer,
+            bag_verblijfsobject_id,
             perceel_oppervlakte_m2,
             woon_oppervlakte_m2,
+            bouwjaar,
+            gebruiksdoel,
+            woningtype,
+            energielabel,
+            energielabel_geldig_tot,
+            omschrijving,
+            enriched_at,
             latest_transactiedatum,
+            last_checked_at,
             centroid
           )
           VALUES (
             ${item.kadastraleAanduiding},
-            ${bagAdres},
-            ${postcode},
-            ${huisnummer},
-            ${perceelM2},
-            ${woonM2},
-            ${latestTxDate}::date,
+            ${enriched?.bagAdres ?? item.bagAdres ?? null},
+            ${enriched?.postcode ?? item.postcode ?? null},
+            ${enriched?.huisnummer ?? item.huisnummer ?? null},
+            ${enriched?.bagVerblijfsobjectId ?? item.bagVerblijfsobjectId ?? null},
+            ${enriched?.perceelOppervlakteM2 ?? item.perceelOppervlakteM2 ?? null},
+            ${enriched?.woonOppervlakteM2 ?? item.woonOppervlakteM2 ?? null},
+            ${enriched?.bouwjaar ?? null},
+            ${enriched?.gebruiksdoel ?? null},
+            ${enriched?.woningtype ?? null},
+            ${enriched?.energielabel ?? null},
+            ${enriched?.energielabelGeldigTot ?? null}::date,
+            ${enriched?.omschrijving ?? null},
+            ${enriched?.enrichedAt ?? null}::timestamptz,
+            ${enriched?.latestTransactiedatum ?? null}::date,
+            ${enriched?.lastCheckedAt ?? null}::timestamptz,
             ST_SetSRID(ST_MakePoint(${x}, ${y}), 3857)
           )
           ON CONFLICT (kadastrale_aanduiding) DO UPDATE SET
             bag_adres = COALESCE(EXCLUDED.bag_adres, parcels.bag_adres),
             postcode = COALESCE(EXCLUDED.postcode, parcels.postcode),
             huisnummer = COALESCE(EXCLUDED.huisnummer, parcels.huisnummer),
+            bag_verblijfsobject_id = COALESCE(EXCLUDED.bag_verblijfsobject_id, parcels.bag_verblijfsobject_id),
             perceel_oppervlakte_m2 = COALESCE(EXCLUDED.perceel_oppervlakte_m2, parcels.perceel_oppervlakte_m2),
             woon_oppervlakte_m2 = COALESCE(EXCLUDED.woon_oppervlakte_m2, parcels.woon_oppervlakte_m2),
-            latest_transactiedatum = COALESCE(EXCLUDED.latest_transactiedatum, parcels.latest_transactiedatum)
+            bouwjaar = COALESCE(EXCLUDED.bouwjaar, parcels.bouwjaar),
+            gebruiksdoel = COALESCE(EXCLUDED.gebruiksdoel, parcels.gebruiksdoel),
+            woningtype = COALESCE(EXCLUDED.woningtype, parcels.woningtype),
+            energielabel = COALESCE(EXCLUDED.energielabel, parcels.energielabel),
+            energielabel_geldig_tot = COALESCE(EXCLUDED.energielabel_geldig_tot, parcels.energielabel_geldig_tot),
+            omschrijving = COALESCE(EXCLUDED.omschrijving, parcels.omschrijving),
+            enriched_at = COALESCE(EXCLUDED.enriched_at, parcels.enriched_at),
+            latest_transactiedatum = COALESCE(EXCLUDED.latest_transactiedatum, parcels.latest_transactiedatum),
+            last_checked_at = COALESCE(EXCLUDED.last_checked_at, parcels.last_checked_at)
           RETURNING id::text AS id
         `;
         const parcelId = parcelRows[0].id;
@@ -349,8 +547,16 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.bag_adres,
         p.postcode,
         p.huisnummer,
+        p.bag_verblijfsobject_id,
         p.perceel_oppervlakte_m2,
         p.woon_oppervlakte_m2,
+        p.bouwjaar,
+        p.gebruiksdoel,
+        p.woningtype,
+        p.energielabel,
+        p.energielabel_geldig_tot,
+        p.omschrijving,
+        p.enriched_at,
         ST_X(p.centroid) AS cx_3857,
         ST_Y(p.centroid) AS cy_3857,
         unlocked.koopsom AS unlocked_koopsom,
@@ -392,8 +598,16 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.bag_adres,
         p.postcode,
         p.huisnummer,
+        p.bag_verblijfsobject_id,
         p.perceel_oppervlakte_m2,
         p.woon_oppervlakte_m2,
+        p.bouwjaar,
+        p.gebruiksdoel,
+        p.woningtype,
+        p.energielabel,
+        p.energielabel_geldig_tot,
+        p.omschrijving,
+        p.enriched_at,
         ST_X(p.centroid) AS cx_3857,
         ST_Y(p.centroid) AS cy_3857,
         unlocked.koopsom AS unlocked_koopsom,
@@ -435,8 +649,16 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.bag_adres,
         p.postcode,
         p.huisnummer,
+        p.bag_verblijfsobject_id,
         p.perceel_oppervlakte_m2,
         p.woon_oppervlakte_m2,
+        p.bouwjaar,
+        p.gebruiksdoel,
+        p.woningtype,
+        p.energielabel,
+        p.energielabel_geldig_tot,
+        p.omschrijving,
+        p.enriched_at,
         ST_X(p.centroid) AS cx_3857,
         ST_Y(p.centroid) AS cy_3857,
         unlocked.koopsom AS unlocked_koopsom,
@@ -487,9 +709,11 @@ class PrismaPostGisRepository implements PortfolioRepository {
     const deduped = Array.from(uniqueByCode.values());
     const codes = deduped.map((i) => i.kadastraleAanduiding);
 
-    // Verrijk ontbrekende perceel- en binnenruimte-m² automatisch via PDOK BRK + BAG
+    // Database-first verrijking (gedeeld over alle gebruikers): haalt alleen ontbrekende
+    // BAG-, EP-Online- en Altum-gegevens eenmalig gratis op en slaat ze op in `parcels`.
     const defaultMercator = lngLatToWebMercator(4.8937, 52.3733);
-    const enrichedSurfaceMap = await enrichParcelsSurfaceAreasBatch(
+    const existingSharedMap = await this.getSharedParcelsByCodes(codes);
+    const enrichedMap = await enrichParcelsDatabaseFirst(
       deduped.map((item) => {
         const pt = item.centroidMercator ?? defaultMercator;
         return {
@@ -497,28 +721,22 @@ class PrismaPostGisRepository implements PortfolioRepository {
           bagAdres: item.bagAdres,
           postcode: item.postcode,
           huisnummer: item.huisnummer,
+          bagVerblijfsobjectId: item.bagVerblijfsobjectId,
           centroidLngLat:
             item.centroidLngLat ?? webMercatorToLngLat(pt.x, pt.y),
           perceelOppervlakteM2: item.perceelOppervlakteM2,
           woonOppervlakteM2: item.woonOppervlakteM2,
         };
-      })
+      }),
+      existingSharedMap,
+      { includeTransactionPing: false }
     );
 
-    // Zorg dat alle gevraagde percelen in `parcels` staan (centroid in EPSG:3857)
+    // Zorg dat alle gevraagde percelen + verrijkte kenmerken in `parcels` staan (centroid in EPSG:3857)
     await prisma.$transaction(async (tx) => {
       for (const item of deduped) {
         const pt = item.centroidMercator ?? defaultMercator;
-        const surf = enrichedSurfaceMap.get(
-          item.kadastraleAanduiding.toUpperCase()
-        );
-        const perceelM2 =
-          item.perceelOppervlakteM2 ?? surf?.perceelOppervlakteM2 ?? null;
-        const woonM2 =
-          item.woonOppervlakteM2 ?? surf?.woonOppervlakteM2 ?? null;
-        const bagAdres = item.bagAdres ?? surf?.bagAdres ?? null;
-        const postcode = item.postcode ?? surf?.postcode ?? null;
-        const huisnummer = item.huisnummer ?? surf?.huisnummer ?? null;
+        const enriched = enrichedMap.get(item.kadastraleAanduiding.toUpperCase());
 
         await tx.$executeRaw`
           INSERT INTO parcels (
@@ -526,25 +744,49 @@ class PrismaPostGisRepository implements PortfolioRepository {
             bag_adres,
             postcode,
             huisnummer,
+            bag_verblijfsobject_id,
             perceel_oppervlakte_m2,
             woon_oppervlakte_m2,
+            bouwjaar,
+            gebruiksdoel,
+            woningtype,
+            energielabel,
+            energielabel_geldig_tot,
+            omschrijving,
+            enriched_at,
             centroid
           )
           VALUES (
             ${item.kadastraleAanduiding},
-            ${bagAdres},
-            ${postcode},
-            ${huisnummer},
-            ${perceelM2},
-            ${woonM2},
+            ${enriched?.bagAdres ?? item.bagAdres ?? null},
+            ${enriched?.postcode ?? item.postcode ?? null},
+            ${enriched?.huisnummer ?? item.huisnummer ?? null},
+            ${enriched?.bagVerblijfsobjectId ?? item.bagVerblijfsobjectId ?? null},
+            ${enriched?.perceelOppervlakteM2 ?? item.perceelOppervlakteM2 ?? null},
+            ${enriched?.woonOppervlakteM2 ?? item.woonOppervlakteM2 ?? null},
+            ${enriched?.bouwjaar ?? null},
+            ${enriched?.gebruiksdoel ?? null},
+            ${enriched?.woningtype ?? null},
+            ${enriched?.energielabel ?? null},
+            ${enriched?.energielabelGeldigTot ?? null}::date,
+            ${enriched?.omschrijving ?? null},
+            ${enriched?.enrichedAt ?? null}::timestamptz,
             ST_SetSRID(ST_MakePoint(${pt.x}, ${pt.y}), 3857)
           )
           ON CONFLICT (kadastrale_aanduiding) DO UPDATE SET
             bag_adres = COALESCE(EXCLUDED.bag_adres, parcels.bag_adres),
             postcode = COALESCE(EXCLUDED.postcode, parcels.postcode),
             huisnummer = COALESCE(EXCLUDED.huisnummer, parcels.huisnummer),
+            bag_verblijfsobject_id = COALESCE(EXCLUDED.bag_verblijfsobject_id, parcels.bag_verblijfsobject_id),
             perceel_oppervlakte_m2 = COALESCE(EXCLUDED.perceel_oppervlakte_m2, parcels.perceel_oppervlakte_m2),
-            woon_oppervlakte_m2 = COALESCE(EXCLUDED.woon_oppervlakte_m2, parcels.woon_oppervlakte_m2)
+            woon_oppervlakte_m2 = COALESCE(EXCLUDED.woon_oppervlakte_m2, parcels.woon_oppervlakte_m2),
+            bouwjaar = COALESCE(EXCLUDED.bouwjaar, parcels.bouwjaar),
+            gebruiksdoel = COALESCE(EXCLUDED.gebruiksdoel, parcels.gebruiksdoel),
+            woningtype = COALESCE(EXCLUDED.woningtype, parcels.woningtype),
+            energielabel = COALESCE(EXCLUDED.energielabel, parcels.energielabel),
+            energielabel_geldig_tot = COALESCE(EXCLUDED.energielabel_geldig_tot, parcels.energielabel_geldig_tot),
+            omschrijving = COALESCE(EXCLUDED.omschrijving, parcels.omschrijving),
+            enriched_at = COALESCE(EXCLUDED.enriched_at, parcels.enriched_at)
         `;
       }
     });
@@ -560,6 +802,12 @@ class PrismaPostGisRepository implements PortfolioRepository {
       huisnummer: string | null;
       perceel_oppervlakte_m2: number | null;
       woon_oppervlakte_m2: number | null;
+      bouwjaar: number | null;
+      gebruiksdoel: string | null;
+      woningtype: string | null;
+      energielabel: string | null;
+      energielabel_geldig_tot: Date | string | null;
+      omschrijving: string | null;
       has_unread_mutation: boolean;
       user_unlocked_price_id: string | null;
       user_unlocked_koopsom: bigint | null;
@@ -580,6 +828,12 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.huisnummer,
         p.perceel_oppervlakte_m2,
         p.woon_oppervlakte_m2,
+        p.bouwjaar,
+        p.gebruiksdoel,
+        p.woningtype,
+        p.energielabel,
+        p.energielabel_geldig_tot,
+        p.omschrijving,
         COALESCE(fp.has_unread_mutation, false) AS has_unread_mutation,
         uu.price_history_id::text AS user_unlocked_price_id,
         uu.koopsom AS user_unlocked_koopsom,
@@ -686,6 +940,12 @@ class PrismaPostGisRepository implements PortfolioRepository {
       rechtensituatieDatum: toIsoDate(row.user_unlocked_recht_date),
       perceelOppervlakteM2: row.perceel_oppervlakte_m2,
       woonOppervlakteM2: row.woon_oppervlakte_m2,
+      bouwjaar: row.bouwjaar,
+      gebruiksdoel: row.gebruiksdoel,
+      woningtype: row.woningtype,
+      energielabel: row.energielabel,
+      energielabelGeldigTot: toIsoDate(row.energielabel_geldig_tot),
+      omschrijving: row.omschrijving,
     }));
 
     const fetchedOutcomes = await Promise.all(
@@ -717,6 +977,12 @@ class PrismaPostGisRepository implements PortfolioRepository {
                 rechtensituatieDatum: toIsoDate(row.cached_recht_date),
                 perceelOppervlakteM2: row.perceel_oppervlakte_m2,
                 woonOppervlakteM2: row.woon_oppervlakte_m2,
+                bouwjaar: row.bouwjaar,
+                gebruiksdoel: row.gebruiksdoel,
+                woningtype: row.woningtype,
+                energielabel: row.energielabel,
+                energielabelGeldigTot: toIsoDate(row.energielabel_geldig_tot),
+                omschrijving: row.omschrijving,
               };
             }
 
@@ -729,6 +995,20 @@ class PrismaPostGisRepository implements PortfolioRepository {
                 huisnummer: row.huisnummer,
               }
             );
+
+            const refreshedSummary =
+              buildParcelSummaryText({
+                kadastraleAanduiding: row.kadastrale_aanduiding,
+                bagAdres: row.bag_adres,
+                woningtype: row.woningtype,
+                gebruiksdoel: row.gebruiksdoel,
+                bouwjaar: row.bouwjaar,
+                woonOppervlakteM2: row.woon_oppervlakte_m2,
+                perceelOppervlakteM2: row.perceel_oppervlakte_m2,
+                energielabel: row.energielabel,
+                energielabelGeldigTot: toIsoDate(row.energielabel_geldig_tot),
+                latestTransactiedatum: koopsom.transactiedatum,
+              }) ?? row.omschrijving;
 
             await prisma.$transaction(async (tx) => {
               const historyRows = await tx.$queryRaw<{ id: string }[]>`
@@ -753,13 +1033,14 @@ class PrismaPostGisRepository implements PortfolioRepository {
                 ON CONFLICT (user_id, price_history_id) DO NOTHING
               `;
 
-              // Denormalisatie voor razendsnelle kaartkleuren zonder JOINs
+              // Denormalisatie voor razendsnelle kaartkleuren & gedeelde omschrijving zonder JOINs
               await tx.$executeRaw`
                 UPDATE parcels
                 SET
                   latest_koopsom = ${BigInt(koopsom.koopsomCents)},
                   latest_transactiedatum = ${koopsom.transactiedatum}::date,
                   actualiteit_rechtensituatie = ${koopsom.rechtensituatieDatum}::timestamptz,
+                  omschrijving = COALESCE(${refreshedSummary}, parcels.omschrijving),
                   last_checked_at = NOW()
                 WHERE id = ${row.parcel_id}::uuid
               `;
@@ -780,6 +1061,12 @@ class PrismaPostGisRepository implements PortfolioRepository {
               rechtensituatieDatum: koopsom.rechtensituatieDatum,
               perceelOppervlakteM2: row.perceel_oppervlakte_m2,
               woonOppervlakteM2: row.woon_oppervlakte_m2,
+              bouwjaar: row.bouwjaar,
+              gebruiksdoel: row.gebruiksdoel,
+              woningtype: row.woningtype,
+              energielabel: row.energielabel,
+              energielabelGeldigTot: toIsoDate(row.energielabel_geldig_tot),
+              omschrijving: refreshedSummary,
             };
           } catch (err) {
             return {
@@ -791,6 +1078,12 @@ class PrismaPostGisRepository implements PortfolioRepository {
               rechtensituatieDatum: null,
               perceelOppervlakteM2: row.perceel_oppervlakte_m2,
               woonOppervlakteM2: row.woon_oppervlakte_m2,
+              bouwjaar: row.bouwjaar,
+              gebruiksdoel: row.gebruiksdoel,
+              woningtype: row.woningtype,
+              energielabel: row.energielabel,
+              energielabelGeldigTot: toIsoDate(row.energielabel_geldig_tot),
+              omschrijving: row.omschrijving,
               error: (err as Error).message,
             };
           }
@@ -844,8 +1137,17 @@ interface DemoParcelRecord {
   bagAdres: string | null;
   postcode: string | null;
   huisnummer: string | null;
+  bagVerblijfsobjectId: string | null;
   perceelOppervlakteM2: number | null;
   woonOppervlakteM2: number | null;
+  bouwjaar: number | null;
+  gebruiksdoel: string | null;
+  woningtype: string | null;
+  energielabel: string | null;
+  energielabelGeldigTot: string | null;
+  omschrijving: string | null;
+  enrichedAt: string | null;
+  lastCheckedAt: string | null;
   centroidMercator: { x: number; y: number };
   latestKoopsomCents: number | null;
   latestTransactiedatum: string | null;
@@ -877,14 +1179,21 @@ const globalForDemo = globalThis as unknown as {
 
 function createSeededDemoStore(): DemoStore {
   const parcelsByCode = new Map<string, DemoParcelRecord>();
+  const nowIso = new Date().toISOString();
 
   const seedParcels: Array<{
     code: string;
     adres: string;
     postcode: string;
     huisnummer: string;
+    vboId: string;
     perceelOppervlakteM2: number;
     woonOppervlakteM2: number;
+    bouwjaar: number;
+    gebruiksdoel: string;
+    woningtype: string;
+    energielabel: string;
+    energielabelGeldigTot: string;
     lngLat: [number, number];
     koopsomCents: number | null;
     txDate: string | null;
@@ -899,8 +1208,14 @@ function createSeededDemoStore(): DemoStore {
       adres: "Dam 1, 1012JS Amsterdam",
       postcode: "1012JS",
       huisnummer: "1",
+      vboId: "0363010000731101",
       perceelOppervlakteM2: 2770,
       woonOppervlakteM2: 23820,
+      bouwjaar: 1914,
+      gebruiksdoel: "winkelfunctie",
+      woningtype: "Utiliteitsgebouw",
+      energielabel: "A+",
+      energielabelGeldigTot: "2034-04-12",
       lngLat: [4.89448, 52.37364],
       koopsomCents: 135_000_000, // € 1.350.000
       txDate: "2024-09-18",
@@ -915,8 +1230,14 @@ function createSeededDemoStore(): DemoStore {
       adres: "Warmoesstraat 152, 1012JG Amsterdam",
       postcode: "1012JG",
       huisnummer: "152",
+      vboId: "0363010000734285",
       perceelOppervlakteM2: 1164,
       woonOppervlakteM2: 142,
+      bouwjaar: 1898,
+      gebruiksdoel: "woonfunctie",
+      woningtype: "Appartement",
+      energielabel: "B",
+      energielabelGeldigTot: "2033-08-20",
       lngLat: [4.89485, 52.37352],
       koopsomCents: 68_500_000, // € 685.000 (eerder gekocht + nieuwe mutatie)
       txDate: "2023-05-12",
@@ -931,8 +1252,14 @@ function createSeededDemoStore(): DemoStore {
       adres: "Nieuwendijk 196, 1012MV Amsterdam",
       postcode: "1012MV",
       huisnummer: "196",
+      vboId: "0363010000729143",
       perceelOppervlakteM2: 337,
       woonOppervlakteM2: 2978,
+      bouwjaar: 1906,
+      gebruiksdoel: "winkelfunctie",
+      woningtype: "Utiliteitsgebouw",
+      energielabel: "C",
+      energielabelGeldigTot: "2032-11-04",
       lngLat: [4.89265, 52.37388],
       koopsomCents: 24_500_000, // € 245.000
       txDate: "2022-11-04",
@@ -947,8 +1274,14 @@ function createSeededDemoStore(): DemoStore {
       adres: "Damrak 92, 1012LP Amsterdam",
       postcode: "1012LP",
       huisnummer: "92",
+      vboId: "0363010000741855",
       perceelOppervlakteM2: 590,
       woonOppervlakteM2: 364,
+      bouwjaar: 1922,
+      gebruiksdoel: "woonfunctie",
+      woningtype: "Herenhuis",
+      energielabel: "D",
+      energielabelGeldigTot: "2034-02-10",
       lngLat: [4.89455, 52.37282],
       koopsomCents: null,
       txDate: null,
@@ -963,8 +1296,14 @@ function createSeededDemoStore(): DemoStore {
       adres: "Dam 10, 1012NP Amsterdam",
       postcode: "1012NP",
       huisnummer: "10",
+      vboId: "0363010000759645",
       perceelOppervlakteM2: 2181,
       woonOppervlakteM2: 119,
+      bouwjaar: 1938,
+      gebruiksdoel: "woonfunctie",
+      woningtype: "Appartement",
+      energielabel: "A",
+      energielabelGeldigTot: "2035-01-19",
       lngLat: [4.89368, 52.37272],
       koopsomCents: null,
       txDate: null,
@@ -984,14 +1323,36 @@ function createSeededDemoStore(): DemoStore {
 
   seedParcels.forEach((s, idx) => {
     const pt = lngLatToWebMercator(s.lngLat[0], s.lngLat[1]);
+    const omschrijving = buildParcelSummaryText({
+      kadastraleAanduiding: s.code,
+      bagAdres: s.adres,
+      woningtype: s.woningtype,
+      gebruiksdoel: s.gebruiksdoel,
+      bouwjaar: s.bouwjaar,
+      woonOppervlakteM2: s.woonOppervlakteM2,
+      perceelOppervlakteM2: s.perceelOppervlakteM2,
+      energielabel: s.energielabel,
+      energielabelGeldigTot: s.energielabelGeldigTot,
+      latestTransactiedatum: s.latestTxDate,
+    });
+
     parcelsByCode.set(s.code, {
       id: crypto.randomUUID(),
       kadastraleAanduiding: s.code,
       bagAdres: s.adres,
       postcode: s.postcode,
       huisnummer: s.huisnummer,
+      bagVerblijfsobjectId: s.vboId,
       perceelOppervlakteM2: s.perceelOppervlakteM2,
       woonOppervlakteM2: s.woonOppervlakteM2,
+      bouwjaar: s.bouwjaar,
+      gebruiksdoel: s.gebruiksdoel,
+      woningtype: s.woningtype,
+      energielabel: s.energielabel,
+      energielabelGeldigTot: s.energielabelGeldigTot,
+      omschrijving,
+      enrichedAt: nowIso,
+      lastCheckedAt: nowIso,
       centroidMercator: pt,
       latestKoopsomCents: s.koopsomCents,
       latestTransactiedatum: s.latestTxDate,
@@ -1065,8 +1426,16 @@ class InMemoryDemoRepository implements PortfolioRepository {
       bagAdres: parcel.bagAdres,
       postcode: parcel.postcode,
       huisnummer: parcel.huisnummer,
+      bagVerblijfsobjectId: parcel.bagVerblijfsobjectId,
       perceelOppervlakteM2: parcel.perceelOppervlakteM2,
       woonOppervlakteM2: parcel.woonOppervlakteM2,
+      bouwjaar: parcel.bouwjaar,
+      gebruiksdoel: parcel.gebruiksdoel,
+      woningtype: parcel.woningtype,
+      energielabel: parcel.energielabel,
+      energielabelGeldigTot: parcel.energielabelGeldigTot,
+      omschrijving: parcel.omschrijving,
+      enrichedAt: parcel.enrichedAt,
       centroidMercator: parcel.centroidMercator,
       centroidLngLat: webMercatorToLngLat(
         parcel.centroidMercator.x,
@@ -1082,6 +1451,100 @@ class InMemoryDemoRepository implements PortfolioRepository {
       hasUnreadMutation: followInfo?.hasUnreadMutation ?? false,
       followedAt: followInfo?.followedAt ?? null,
     };
+  }
+
+  async getSharedParcelsByCodes(
+    codes: string[]
+  ): Promise<Map<string, CachedParcelEnrichmentRecord>> {
+    const store = getDemoStore();
+    const map = new Map<string, CachedParcelEnrichmentRecord>();
+    for (const raw of codes) {
+      const code = raw.trim().toUpperCase();
+      if (!code) continue;
+      const rec = store.parcelsByCode.get(code);
+      if (!rec) continue;
+      map.set(code, {
+        kadastraleAanduiding: code,
+        bagAdres: rec.bagAdres,
+        postcode: rec.postcode,
+        huisnummer: rec.huisnummer,
+        bagVerblijfsobjectId: rec.bagVerblijfsobjectId,
+        perceelOppervlakteM2: rec.perceelOppervlakteM2,
+        woonOppervlakteM2: rec.woonOppervlakteM2,
+        bouwjaar: rec.bouwjaar,
+        gebruiksdoel: rec.gebruiksdoel,
+        woningtype: rec.woningtype,
+        energielabel: rec.energielabel,
+        energielabelGeldigTot: rec.energielabelGeldigTot,
+        omschrijving: rec.omschrijving,
+        latestTransactiedatum: rec.latestTransactiedatum,
+        enrichedAt: rec.enrichedAt,
+        lastCheckedAt: rec.lastCheckedAt,
+      });
+    }
+    return map;
+  }
+
+  async upsertSharedParcelEnrichment(
+    items: Array<
+      EnrichedParcelData & {
+        centroidMercator?: { x: number; y: number } | null;
+      }
+    >
+  ): Promise<void> {
+    const store = getDemoStore();
+    const defaultMercator = lngLatToWebMercator(4.8937, 52.3733);
+    for (const item of items) {
+      if (item.fromDatabaseCache) continue;
+      const code = item.kadastraleAanduiding.trim().toUpperCase();
+      const existing = store.parcelsByCode.get(code);
+      if (!existing) {
+        store.parcelsByCode.set(code, {
+          id: crypto.randomUUID(),
+          kadastraleAanduiding: code,
+          bagAdres: item.bagAdres,
+          postcode: item.postcode,
+          huisnummer: item.huisnummer,
+          bagVerblijfsobjectId: item.bagVerblijfsobjectId,
+          perceelOppervlakteM2: item.perceelOppervlakteM2,
+          woonOppervlakteM2: item.woonOppervlakteM2,
+          bouwjaar: item.bouwjaar,
+          gebruiksdoel: item.gebruiksdoel,
+          woningtype: item.woningtype,
+          energielabel: item.energielabel,
+          energielabelGeldigTot: item.energielabelGeldigTot,
+          omschrijving: item.omschrijving,
+          enrichedAt: item.enrichedAt,
+          lastCheckedAt: item.lastCheckedAt,
+          centroidMercator: item.centroidMercator ?? defaultMercator,
+          latestKoopsomCents: null,
+          latestTransactiedatum: item.latestTransactiedatum,
+          latestRechtensituatieDatum: null,
+          actualiteitRechtensituatie: null,
+        });
+      } else {
+        existing.bagAdres = item.bagAdres ?? existing.bagAdres;
+        existing.postcode = item.postcode ?? existing.postcode;
+        existing.huisnummer = item.huisnummer ?? existing.huisnummer;
+        existing.bagVerblijfsobjectId =
+          item.bagVerblijfsobjectId ?? existing.bagVerblijfsobjectId;
+        existing.perceelOppervlakteM2 =
+          item.perceelOppervlakteM2 ?? existing.perceelOppervlakteM2;
+        existing.woonOppervlakteM2 =
+          item.woonOppervlakteM2 ?? existing.woonOppervlakteM2;
+        existing.bouwjaar = item.bouwjaar ?? existing.bouwjaar;
+        existing.gebruiksdoel = item.gebruiksdoel ?? existing.gebruiksdoel;
+        existing.woningtype = item.woningtype ?? existing.woningtype;
+        existing.energielabel = item.energielabel ?? existing.energielabel;
+        existing.energielabelGeldigTot =
+          item.energielabelGeldigTot ?? existing.energielabelGeldigTot;
+        existing.omschrijving = item.omschrijving ?? existing.omschrijving;
+        existing.enrichedAt = item.enrichedAt ?? existing.enrichedAt;
+        existing.latestTransactiedatum =
+          item.latestTransactiedatum ?? existing.latestTransactiedatum;
+        existing.lastCheckedAt = item.lastCheckedAt ?? existing.lastCheckedAt;
+      }
+    }
   }
 
   async getAccountSummary(userId: string): Promise<UserAccountSummary> {
@@ -1126,91 +1589,74 @@ class InMemoryDemoRepository implements PortfolioRepository {
       );
     }
 
-    // Verrijk ontbrekende perceel- en binnenruimte-m² automatisch via PDOK BRK + BAG
-    const enrichedSurfaceMap = await enrichParcelsSurfaceAreasBatch(
-      parcels.map((input) => {
-        const existing = store.parcelsByCode.get(input.kadastraleAanduiding.trim());
-        return {
-          kadastraleAanduiding: input.kadastraleAanduiding.trim(),
-          bagAdres: input.bagAdres ?? existing?.bagAdres,
-          postcode: input.postcode ?? existing?.postcode,
-          huisnummer: input.huisnummer ?? existing?.huisnummer,
-          centroidLngLat:
-            input.centroidLngLat ??
-            webMercatorToLngLat(
-              input.centroidMercator.x,
-              input.centroidMercator.y
-            ),
-          perceelOppervlakteM2:
-            input.perceelOppervlakteM2 ?? existing?.perceelOppervlakteM2,
-          woonOppervlakteM2:
-            input.woonOppervlakteM2 ?? existing?.woonOppervlakteM2,
-        };
-      })
+    const codes = parcels.map((p) => p.kadastraleAanduiding.trim()).filter(Boolean);
+    const existingSharedMap = await this.getSharedParcelsByCodes(codes);
+    const enrichedMap = await enrichParcelsDatabaseFirst(
+      parcels.map((input) => ({
+        kadastraleAanduiding: input.kadastraleAanduiding.trim(),
+        bagAdres: input.bagAdres,
+        postcode: input.postcode,
+        huisnummer: input.huisnummer,
+        bagVerblijfsobjectId: input.bagVerblijfsobjectId,
+        centroidLngLat:
+          input.centroidLngLat ??
+          webMercatorToLngLat(
+            input.centroidMercator.x,
+            input.centroidMercator.y
+          ),
+        perceelOppervlakteM2: input.perceelOppervlakteM2,
+        woonOppervlakteM2: input.woonOppervlakteM2,
+      })),
+      existingSharedMap,
+      { includeTransactionPing: true }
     );
 
-    const altumPingMap = await AltumTransactionService.pingBatch(
+    await this.upsertSharedParcelEnrichment(
       parcels
         .map((input) => {
-          const code = input.kadastraleAanduiding.trim();
-          const surf = enrichedSurfaceMap.get(code.toUpperCase());
-          return {
-            kadastraleAanduiding: code,
-            bagAdres: input.bagAdres ?? surf?.bagAdres ?? null,
-            postcode: input.postcode ?? surf?.postcode ?? null,
-            huisnummer: input.huisnummer ?? surf?.huisnummer ?? null,
-          };
+          const enriched = enrichedMap.get(
+            input.kadastraleAanduiding.trim().toUpperCase()
+          );
+          if (!enriched) return null;
+          return { ...enriched, centroidMercator: input.centroidMercator };
         })
-        .filter((p) => Boolean(p.kadastraleAanduiding))
+        .filter((x): x is EnrichedParcelData & { centroidMercator: { x: number; y: number } } => Boolean(x))
     );
 
     const out: PortfolioParcelItem[] = [];
     for (const input of parcels) {
       const code = input.kadastraleAanduiding.trim();
       if (!code) continue;
-      const surf = enrichedSurfaceMap.get(code.toUpperCase());
-      const pingHit = altumPingMap.get(code.toUpperCase());
       let record = store.parcelsByCode.get(code);
       if (!record) {
+        const enriched = enrichedMap.get(code.toUpperCase());
         record = {
           id: crypto.randomUUID(),
           kadastraleAanduiding: code,
-          bagAdres: input.bagAdres ?? surf?.bagAdres ?? null,
-          postcode: input.postcode ?? surf?.postcode ?? null,
-          huisnummer: input.huisnummer ?? surf?.huisnummer ?? null,
+          bagAdres: enriched?.bagAdres ?? input.bagAdres ?? null,
+          postcode: enriched?.postcode ?? input.postcode ?? null,
+          huisnummer: enriched?.huisnummer ?? input.huisnummer ?? null,
+          bagVerblijfsobjectId:
+            enriched?.bagVerblijfsobjectId ?? input.bagVerblijfsobjectId ?? null,
           perceelOppervlakteM2:
-            input.perceelOppervlakteM2 ?? surf?.perceelOppervlakteM2 ?? null,
+            enriched?.perceelOppervlakteM2 ?? input.perceelOppervlakteM2 ?? null,
           woonOppervlakteM2:
-            input.woonOppervlakteM2 ?? surf?.woonOppervlakteM2 ?? null,
+            enriched?.woonOppervlakteM2 ?? input.woonOppervlakteM2 ?? null,
+          bouwjaar: enriched?.bouwjaar ?? null,
+          gebruiksdoel: enriched?.gebruiksdoel ?? null,
+          woningtype: enriched?.woningtype ?? null,
+          energielabel: enriched?.energielabel ?? null,
+          energielabelGeldigTot: enriched?.energielabelGeldigTot ?? null,
+          omschrijving: enriched?.omschrijving ?? null,
+          enrichedAt: enriched?.enrichedAt ?? null,
+          lastCheckedAt: enriched?.lastCheckedAt ?? null,
           centroidMercator: input.centroidMercator,
           latestKoopsomCents: null,
-          latestTransactiedatum: pingHit?.latestTransactiedatum ?? null,
+          latestTransactiedatum: enriched?.latestTransactiedatum ?? null,
           latestRechtensituatieDatum: null,
           actualiteitRechtensituatie: null,
         };
         store.parcelsByCode.set(code, record);
-      } else {
-        if (input.bagAdres ?? surf?.bagAdres) {
-          record.bagAdres = input.bagAdres ?? surf?.bagAdres ?? record.bagAdres;
-        }
-        if (input.postcode ?? surf?.postcode) {
-          record.postcode = input.postcode ?? surf?.postcode ?? record.postcode;
-        }
-        if (input.huisnummer ?? surf?.huisnummer) {
-          record.huisnummer =
-            input.huisnummer ?? surf?.huisnummer ?? record.huisnummer;
-        }
-        if (record.perceelOppervlakteM2 == null) {
-          record.perceelOppervlakteM2 =
-            input.perceelOppervlakteM2 ?? surf?.perceelOppervlakteM2 ?? null;
-        }
-        if (record.woonOppervlakteM2 == null) {
-          record.woonOppervlakteM2 =
-            input.woonOppervlakteM2 ?? surf?.woonOppervlakteM2 ?? null;
-        }
-        if (!record.latestTransactiedatum && pingHit?.latestTransactiedatum) {
-          record.latestTransactiedatum = pingHit.latestTransactiedatum;
-        }
       }
 
       if (!user.followed.has(code)) {
@@ -1310,9 +1756,10 @@ class InMemoryDemoRepository implements PortfolioRepository {
     }
 
     const deduped = Array.from(uniqueByCode.values());
+    const codes = deduped.map((i) => i.kadastraleAanduiding);
 
-    // Verrijk ontbrekende perceel- en binnenruimte-m² automatisch via PDOK BRK + BAG
-    const enrichedSurfaceMap = await enrichParcelsSurfaceAreasBatch(
+    const existingSharedMap = await this.getSharedParcelsByCodes(codes);
+    const enrichedMap = await enrichParcelsDatabaseFirst(
       deduped.map((item) => {
         const existing = store.parcelsByCode.get(item.kadastraleAanduiding);
         const pt =
@@ -1322,6 +1769,8 @@ class InMemoryDemoRepository implements PortfolioRepository {
           bagAdres: item.bagAdres ?? existing?.bagAdres,
           postcode: item.postcode ?? existing?.postcode,
           huisnummer: item.huisnummer ?? existing?.huisnummer,
+          bagVerblijfsobjectId:
+            item.bagVerblijfsobjectId ?? existing?.bagVerblijfsobjectId,
           centroidLngLat:
             item.centroidLngLat ?? webMercatorToLngLat(pt.x, pt.y),
           perceelOppervlakteM2:
@@ -1329,51 +1778,60 @@ class InMemoryDemoRepository implements PortfolioRepository {
           woonOppervlakteM2:
             item.woonOppervlakteM2 ?? existing?.woonOppervlakteM2,
         };
-      })
+      }),
+      existingSharedMap,
+      { includeTransactionPing: false }
+    );
+
+    await this.upsertSharedParcelEnrichment(
+      deduped
+        .map((item) => {
+          const enriched = enrichedMap.get(
+            item.kadastraleAanduiding.toUpperCase()
+          );
+          if (!enriched) return null;
+          return {
+            ...enriched,
+            centroidMercator: item.centroidMercator ?? defaultMercator,
+          };
+        })
+        .filter((x): x is EnrichedParcelData & { centroidMercator: { x: number; y: number } } => Boolean(x))
     );
 
     const alreadyUnlocked: BulkUnlockItemResult[] = [];
     const needCharge: BulkUnlockParcelInput[] = [];
 
     for (const item of deduped) {
-      const surf = enrichedSurfaceMap.get(item.kadastraleAanduiding.toUpperCase());
+      const enriched = enrichedMap.get(item.kadastraleAanduiding.toUpperCase());
       let record = store.parcelsByCode.get(item.kadastraleAanduiding);
       if (!record) {
         record = {
           id: crypto.randomUUID(),
           kadastraleAanduiding: item.kadastraleAanduiding,
-          bagAdres: item.bagAdres ?? surf?.bagAdres ?? null,
-          postcode: item.postcode ?? surf?.postcode ?? null,
-          huisnummer: item.huisnummer ?? surf?.huisnummer ?? null,
+          bagAdres: enriched?.bagAdres ?? item.bagAdres ?? null,
+          postcode: enriched?.postcode ?? item.postcode ?? null,
+          huisnummer: enriched?.huisnummer ?? item.huisnummer ?? null,
+          bagVerblijfsobjectId:
+            enriched?.bagVerblijfsobjectId ?? item.bagVerblijfsobjectId ?? null,
           perceelOppervlakteM2:
-            item.perceelOppervlakteM2 ?? surf?.perceelOppervlakteM2 ?? null,
+            enriched?.perceelOppervlakteM2 ?? item.perceelOppervlakteM2 ?? null,
           woonOppervlakteM2:
-            item.woonOppervlakteM2 ?? surf?.woonOppervlakteM2 ?? null,
+            enriched?.woonOppervlakteM2 ?? item.woonOppervlakteM2 ?? null,
+          bouwjaar: enriched?.bouwjaar ?? null,
+          gebruiksdoel: enriched?.gebruiksdoel ?? null,
+          woningtype: enriched?.woningtype ?? null,
+          energielabel: enriched?.energielabel ?? null,
+          energielabelGeldigTot: enriched?.energielabelGeldigTot ?? null,
+          omschrijving: enriched?.omschrijving ?? null,
+          enrichedAt: enriched?.enrichedAt ?? null,
+          lastCheckedAt: enriched?.lastCheckedAt ?? null,
           centroidMercator: item.centroidMercator ?? defaultMercator,
           latestKoopsomCents: null,
-          latestTransactiedatum: null,
+          latestTransactiedatum: enriched?.latestTransactiedatum ?? null,
           latestRechtensituatieDatum: null,
           actualiteitRechtensituatie: null,
         };
         store.parcelsByCode.set(item.kadastraleAanduiding, record);
-      } else {
-        if (record.perceelOppervlakteM2 == null) {
-          record.perceelOppervlakteM2 =
-            item.perceelOppervlakteM2 ?? surf?.perceelOppervlakteM2 ?? null;
-        }
-        if (record.woonOppervlakteM2 == null) {
-          record.woonOppervlakteM2 =
-            item.woonOppervlakteM2 ?? surf?.woonOppervlakteM2 ?? null;
-        }
-        if (!record.bagAdres && (item.bagAdres ?? surf?.bagAdres)) {
-          record.bagAdres = item.bagAdres ?? surf?.bagAdres ?? null;
-        }
-        if (!record.postcode && (item.postcode ?? surf?.postcode)) {
-          record.postcode = item.postcode ?? surf?.postcode ?? null;
-        }
-        if (!record.huisnummer && (item.huisnummer ?? surf?.huisnummer)) {
-          record.huisnummer = item.huisnummer ?? surf?.huisnummer ?? null;
-        }
       }
 
       const existingUnlock = user.unlocked.get(item.kadastraleAanduiding);
@@ -1389,6 +1847,12 @@ class InMemoryDemoRepository implements PortfolioRepository {
           rechtensituatieDatum: existingUnlock.rechtensituatieDatum,
           perceelOppervlakteM2: record.perceelOppervlakteM2,
           woonOppervlakteM2: record.woonOppervlakteM2,
+          bouwjaar: record.bouwjaar,
+          gebruiksdoel: record.gebruiksdoel,
+          woningtype: record.woningtype,
+          energielabel: record.energielabel,
+          energielabelGeldigTot: record.energielabelGeldigTot,
+          omschrijving: record.omschrijving,
         });
       } else {
         needCharge.push(item);
@@ -1437,6 +1901,12 @@ class InMemoryDemoRepository implements PortfolioRepository {
                 rechtensituatieDatum: record.latestRechtensituatieDatum,
                 perceelOppervlakteM2: record.perceelOppervlakteM2,
                 woonOppervlakteM2: record.woonOppervlakteM2,
+                bouwjaar: record.bouwjaar,
+                gebruiksdoel: record.gebruiksdoel,
+                woningtype: record.woningtype,
+                energielabel: record.energielabel,
+                energielabelGeldigTot: record.energielabelGeldigTot,
+                omschrijving: record.omschrijving,
               };
             }
 
@@ -1453,6 +1923,20 @@ class InMemoryDemoRepository implements PortfolioRepository {
             record.latestTransactiedatum = koopsom.transactiedatum;
             record.latestRechtensituatieDatum = koopsom.rechtensituatieDatum;
             record.actualiteitRechtensituatie = `${koopsom.rechtensituatieDatum}T00:00:00.000Z`;
+            record.lastCheckedAt = new Date().toISOString();
+            record.omschrijving =
+              buildParcelSummaryText({
+                kadastraleAanduiding: record.kadastraleAanduiding,
+                bagAdres: record.bagAdres,
+                woningtype: record.woningtype,
+                gebruiksdoel: record.gebruiksdoel,
+                bouwjaar: record.bouwjaar,
+                woonOppervlakteM2: record.woonOppervlakteM2,
+                perceelOppervlakteM2: record.perceelOppervlakteM2,
+                energielabel: record.energielabel,
+                energielabelGeldigTot: record.energielabelGeldigTot,
+                latestTransactiedatum: koopsom.transactiedatum,
+              }) ?? record.omschrijving;
 
             user.unlocked.set(item.kadastraleAanduiding, {
               koopsomCents: koopsom.koopsomCents,
@@ -1470,6 +1954,12 @@ class InMemoryDemoRepository implements PortfolioRepository {
               rechtensituatieDatum: koopsom.rechtensituatieDatum,
               perceelOppervlakteM2: record.perceelOppervlakteM2,
               woonOppervlakteM2: record.woonOppervlakteM2,
+              bouwjaar: record.bouwjaar,
+              gebruiksdoel: record.gebruiksdoel,
+              woningtype: record.woningtype,
+              energielabel: record.energielabel,
+              energielabelGeldigTot: record.energielabelGeldigTot,
+              omschrijving: record.omschrijving,
             };
           } catch (err) {
             return {
@@ -1481,6 +1971,12 @@ class InMemoryDemoRepository implements PortfolioRepository {
               rechtensituatieDatum: null,
               perceelOppervlakteM2: record.perceelOppervlakteM2,
               woonOppervlakteM2: record.woonOppervlakteM2,
+              bouwjaar: record.bouwjaar,
+              gebruiksdoel: record.gebruiksdoel,
+              woningtype: record.woningtype,
+              energielabel: record.energielabel,
+              energielabelGeldigTot: record.energielabelGeldigTot,
+              omschrijving: record.omschrijving,
               error: (err as Error).message,
             };
           }

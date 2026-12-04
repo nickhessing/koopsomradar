@@ -50,6 +50,7 @@ import {
   Badge,
   Button,
   EmptyState,
+  EnergyLabelBadge,
   FeedbackBanner,
   FilterPills,
   IconButton,
@@ -1013,12 +1014,24 @@ export function PortfolioDashboard() {
                                       {parcel.bagAdres ??
                                         parcel.kadastraleAanduiding}
                                     </span>
+                                    <EnergyLabelBadge
+                                      label={parcel.energielabel}
+                                      validUntil={parcel.energielabelGeldigTot}
+                                    />
                                   </div>
 
                                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4 text-[11px] text-slate-400">
                                     <span className="font-mono text-slate-500">
                                       {parcel.kadastraleAanduiding}
                                     </span>
+                                    {parcel.woningtype ? (
+                                      <span>· {parcel.woningtype}</span>
+                                    ) : null}
+                                    {parcel.bouwjaar ? (
+                                      <span className="font-mono tabular-nums">
+                                        · {parcel.bouwjaar}
+                                      </span>
+                                    ) : null}
                                     {parcel.perceelOppervlakteM2 ? (
                                       <span className="font-mono tabular-nums">
                                         · Perceel{" "}
@@ -1056,6 +1069,12 @@ export function PortfolioDashboard() {
                                       </span>
                                     ) : null}
                                   </div>
+
+                                  {parcel.omschrijving && (
+                                    <p className="mt-1 pl-4 text-[11px] leading-relaxed text-slate-500 line-clamp-2">
+                                      {parcel.omschrijving}
+                                    </p>
+                                  )}
                                 </button>
 
                                 <div className="flex shrink-0 items-center gap-1.5">

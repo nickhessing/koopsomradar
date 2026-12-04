@@ -4,6 +4,8 @@ import {
   AltumTransactionService,
   parseDutchAddressForAltum,
 } from "@/lib/altum/service";
+import { getPortfolioRepository } from "@/lib/data/repository";
+import { TX_PING_FRESHNESS_MS } from "@/lib/parcels/enrichment";
 import { enrichParcelsSurfaceAreasBatch } from "@/lib/pdok/surface-area";
 
 const PingParcelSchema = z.object({
@@ -22,11 +24,8 @@ const PingBatchSchema = z.object({
 });
 
 /**
- * 0-credits transactiedatum-check via Altum AI `POST /v2/transaction/ping`.
- * Haalt voor één of meerdere percelen de laatste geregistreerde transactiedatum
- * op zonder de koopsom te kopen. Indien postcode/huisnummer nog ontbreken
- * (bijv. na een klik op de kadastrale kaart) en Altum live is, wordt eerst
- * het BAG-adres via PDOK opgehaald.
+ * Database-first 0-credits transactiedatum-check via gedeelde `parcels`-cache
+ * en Altum AI (`POST /v2/transaction/ping`).
  */
 export async function POST(request: NextRequest) {
   try {
@@ -40,11 +39,41 @@ export async function POST(request: NextRequest) {
     }
 
     const mode = AltumTransactionService.getMode();
-    let enrichedInputs = parsed.data.parcels;
+    const repo = await getPortfolioRepository();
+    const sharedMap = await repo.getSharedParcelsByCodes(
+      parsed.data.parcels.map((p) => p.kadastraleAanduiding)
+    );
+
+    const now = Date.now();
+    const cachedResults: Array<{
+      kadastraleAanduiding: string;
+      latestTransactiedatum: string | null;
+      hasTransaction: boolean;
+      source: "db_cache" | "altum_live" | "altum_cache" | "mock";
+    }> = [];
+    const needPing: typeof parsed.data.parcels = [];
+
+    for (const p of parsed.data.parcels) {
+      const code = p.kadastraleAanduiding.trim().toUpperCase();
+      const dbRow = sharedMap.get(code);
+      const checkedTs = dbRow?.lastCheckedAt ? Date.parse(dbRow.lastCheckedAt) : NaN;
+      if (dbRow && !Number.isNaN(checkedTs) && now - checkedTs < TX_PING_FRESHNESS_MS) {
+        cachedResults.push({
+          kadastraleAanduiding: code,
+          latestTransactiedatum: dbRow.latestTransactiedatum,
+          hasTransaction: Boolean(dbRow.latestTransactiedatum),
+          source: "db_cache",
+        });
+      } else {
+        needPing.push(p);
+      }
+    }
+
+    let enrichedInputs = needPing;
 
     // Alleen in live-modus hebben we voor Altum verplicht postcode + huisnummer nodig
-    if (mode === "live") {
-      const missingAddress = parsed.data.parcels.filter(
+    if (mode === "live" && needPing.length > 0) {
+      const missingAddress = needPing.filter(
         (p) => !parseDutchAddressForAltum(p) && p.centroidLngLat
       );
       if (missingAddress.length > 0) {
@@ -58,7 +87,7 @@ export async function POST(request: NextRequest) {
           })),
           request.signal
         );
-        enrichedInputs = parsed.data.parcels.map((p) => {
+        enrichedInputs = needPing.map((p) => {
           const code = p.kadastraleAanduiding.trim().toUpperCase();
           const hit = surfaceMap.get(code);
           if (!hit) return p;
@@ -72,16 +101,16 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const pingMap = await AltumTransactionService.pingBatch(
-      enrichedInputs,
-      request.signal
-    );
+    const pingMap =
+      enrichedInputs.length > 0
+        ? await AltumTransactionService.pingBatch(enrichedInputs, request.signal)
+        : new Map();
 
     return NextResponse.json(
       {
         provider: "altum",
         mode,
-        results: Array.from(pingMap.values()),
+        results: [...cachedResults, ...Array.from(pingMap.values())],
       },
       {
         status: 200,

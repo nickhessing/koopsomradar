@@ -103,8 +103,16 @@ model Parcel {
   bagAdres                   String?                              @map("bag_adres")
   postcode                   String?
   huisnummer                 String?
+  bagVerblijfsobjectId       String?                              @map("bag_verblijfsobject_id")
   perceelOppervlakteM2       Int?                                 @map("perceel_oppervlakte_m2")
   woonOppervlakteM2          Int?                                 @map("woon_oppervlakte_m2")
+  bouwjaar                   Int?
+  gebruiksdoel               String?
+  woningtype                 String?
+  energielabel               String?
+  energielabelGeldigTot      DateTime?                            @map("energielabel_geldig_tot") @db.Date
+  omschrijving               String?
+  enrichedAt                 DateTime?                            @map("enriched_at") @db.Timestamptz(6)
   centroid                   Unsupported("geometry(Point, 3857)")
   latestKoopsom              BigInt?                              @map("latest_koopsom")
   latestTransactiedatum      DateTime?                            @map("latest_transactiedatum") @db.Date
@@ -118,6 +126,7 @@ model Parcel {
 
   @@index([centroid], type: Gist, map: "idx_parcels_centroid_gist")
   @@index([lastCheckedAt], map: "idx_parcels_last_checked_at")
+  @@index([enrichedAt], map: "idx_parcels_enriched_at")
   @@map("parcels")
 }
 

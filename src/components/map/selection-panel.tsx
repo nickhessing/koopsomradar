@@ -23,6 +23,7 @@ import {
 } from "@/lib/utils";
 import {
   Button,
+  EnergyLabelBadge,
   FeedbackBanner,
   IconButton,
   ResponsiveSheet,
@@ -208,6 +209,18 @@ export function SelectionPanel({
                 parcel.oppervlakte ?? portfolioEntry?.perceelOppervlakteM2 ?? null;
               const woonM2 =
                 parcel.woonOppervlakteM2 ?? portfolioEntry?.woonOppervlakteM2 ?? null;
+              const energielabel =
+                portfolioEntry?.energielabel ?? parcel.energielabel ?? null;
+              const energielabelGeldigTot =
+                portfolioEntry?.energielabelGeldigTot ??
+                parcel.energielabelGeldigTot ??
+                null;
+              const bouwjaar =
+                portfolioEntry?.bouwjaar ?? parcel.bouwjaar ?? null;
+              const woningtype =
+                portfolioEntry?.woningtype ?? parcel.woningtype ?? null;
+              const omschrijving =
+                portfolioEntry?.omschrijving ?? parcel.omschrijving ?? null;
               const euroPerWoonM2 = computeEuroPerM2(unlockedCents, woonM2);
               const euroPerPerceelM2 = computeEuroPerM2(unlockedCents, perceelM2);
 
@@ -234,12 +247,22 @@ export function SelectionPanel({
                       <span className="truncate text-[13px] font-medium text-slate-900">
                         {bagAddress ?? parcel.kadastraleAanduiding}
                       </span>
+                      <EnergyLabelBadge
+                        label={energielabel}
+                        validUntil={energielabelGeldigTot}
+                      />
                     </div>
 
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4 text-[11px] text-slate-400">
                       <span className="font-mono text-slate-500">
                         {parcel.kadastraleAanduiding}
                       </span>
+                      {woningtype ? <span>· {woningtype}</span> : null}
+                      {bouwjaar ? (
+                        <span className="font-mono tabular-nums">
+                          · {bouwjaar}
+                        </span>
+                      ) : null}
                       {perceelM2 ? (
                         <span className="font-mono tabular-nums">
                           · Perceel {formatAreaM2(perceelM2)}
@@ -283,6 +306,12 @@ export function SelectionPanel({
                           </span>
                         )}
                       </div>
+                    )}
+
+                    {omschrijving && (
+                      <p className="mt-1.5 pl-4 text-[11px] leading-relaxed text-slate-500 line-clamp-3">
+                        {omschrijving}
+                      </p>
                     )}
                   </button>
 
