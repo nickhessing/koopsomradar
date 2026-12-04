@@ -45,6 +45,7 @@ import {
   useUnfollowParcelsMutation,
   useViewportParcelsQuery,
 } from "@/hooks/use-portfolio";
+import { useTimelinePlayback } from "@/hooks/use-timeline-playback";
 import {
   Badge,
   Button,
@@ -57,6 +58,7 @@ import {
   SearchInput,
   SegmentedControl,
   StatusDot,
+  TimelinePlaybackHud,
 } from "@/components/ui";
 import {
   cn,
@@ -77,6 +79,7 @@ import {
   getEffectiveTransactionDate,
   isDateInPeriod,
   isPeriodFilterActive,
+  type TimelinePlaybackEvent,
 } from "@/lib/period-filter";
 
 type FilterTab = DashboardFilterTab;
@@ -249,6 +252,43 @@ export function PortfolioDashboard() {
     () => allParcels.map((p) => getEffectiveTransactionDate(p)),
     [allParcels]
   );
+
+  const playbackEvents = React.useMemo<TimelinePlaybackEvent[]>(() => {
+    const out: TimelinePlaybackEvent[] = [];
+    for (const p of allParcels) {
+      const effDate = getEffectiveTransactionDate(p);
+      if (!effDate) continue;
+      out.push({
+        code: p.kadastraleAanduiding,
+        label: p.bagAdres ?? p.kadastraleAanduiding,
+        date: effDate,
+        centroidLngLat: p.centroidLngLat,
+        koopsomCents: p.unlockedKoopsomCents,
+        isMutation: p.hasUnreadMutation,
+        isUnlocked: p.unlockedKoopsomCents != null,
+      });
+    }
+    return out;
+  }, [allParcels]);
+
+  const playback = useTimelinePlayback({
+    events: playbackEvents,
+    onPeriodChange: setPeriodFilter,
+  });
+
+  const handleFocusPlaybackEvent = React.useCallback(
+    (ev: TimelinePlaybackEvent) => {
+      setFocusedCode(ev.code);
+      mapRef.current?.flyTo(ev.centroidLngLat, 17.8);
+    },
+    []
+  );
+
+  const handleStartPlayback = React.useCallback(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      setMobileView("map");
+    }
+  }, []);
 
   const periodMatchedPortfolioCount = React.useMemo(() => {
     if (!periodActive) return allParcels.length;
@@ -676,6 +716,8 @@ export function PortfolioDashboard() {
                     value={periodFilter}
                     onChange={setPeriodFilter}
                     transactionDates={allTransactionDates}
+                    playback={playback}
+                    onStartPlayback={handleStartPlayback}
                     align="left"
                     compact
                   />
@@ -781,6 +823,8 @@ export function PortfolioDashboard() {
                     transactionDates={allTransactionDates}
                     matchedCount={periodMatchedPortfolioCount}
                     totalCount={allParcels.length}
+                    playback={playback}
+                    onStartPlayback={handleStartPlayback}
                     align="left"
                     compact
                   />
@@ -1119,12 +1163,23 @@ export function PortfolioDashboard() {
             portfolioLookup={portfolioLookup}
             overviewPoints={overviewPoints}
             areaOverlays={areaOverlays}
+            playbackPopPoints={playback.recentPoppedEvents}
             colorMetric={colorMetric}
             onColorMetricChange={setColorMetric}
             showLegend={true}
             onViewportChange={setViewportBBox}
             onOneClickUnlockMutation={(parcel) => handleUnlockItems([parcel])}
           />
+
+          {/* Zwevende tijdlijn-afspeelbalk: desktop linksboven (vrij van legenda & Luchtfoto), mobiel boven legenda */}
+          {playback.status !== "idle" && (
+            <div className="pointer-events-none absolute right-14 bottom-[7.75rem] left-3 z-30 flex justify-center sm:inset-x-3 sm:bottom-[5.5rem] lg:inset-x-auto lg:top-3 lg:bottom-auto lg:left-3 lg:w-[420px] lg:justify-start">
+              <TimelinePlaybackHud
+                playback={playback}
+                onFocusEvent={handleFocusPlaybackEvent}
+              />
+            </div>
+          )}
 
           {/* Bovenbalk op de kaart */}
           <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-center justify-between gap-2">

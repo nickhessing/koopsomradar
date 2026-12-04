@@ -1481,3 +1481,152 @@ export function parseBrkParcelFeature(
     selectedAt: Date.now(),
   };
 }
+
+// =============================================================================
+// Tijdlijn Afspelen — GPU WebGL Pop-In Ripple & Label Overlay
+// =============================================================================
+
+export const PLAYBACK_POP_SOURCE_ID = "koopsom-playback-pop";
+
+export const PLAYBACK_POP_LAYER_IDS = {
+  RING: "koopsom-playback-pop-ring",
+  DOT: "koopsom-playback-pop-dot",
+  LABEL: "koopsom-playback-pop-label",
+} as const;
+
+export interface PlaybackPopPoint {
+  code: string;
+  label: string;
+  centroidLngLat: [number, number];
+  koopsomCents?: number | null;
+  isMutation?: boolean;
+  isUnlocked?: boolean;
+}
+
+function buildPlaybackPopGeoJson(
+  points: PlaybackPopPoint[]
+): GeoJSON.FeatureCollection<GeoJSON.Point> {
+  return {
+    type: "FeatureCollection",
+    features: points.map((p) => {
+      const priceSuffix =
+        p.koopsomCents != null && p.koopsomCents > 0
+          ? ` · ${formatCompactEuro(p.koopsomCents / 100)}`
+          : "";
+      const shortName = p.label.split(",")[0]?.trim() || p.code;
+      return {
+        type: "Feature",
+        geometry: {
+          type: "Point",
+          coordinates: p.centroidLngLat,
+        },
+        properties: {
+          code: p.code,
+          displayLabel: `${shortName}${priceSuffix}`,
+          tone: p.isMutation
+            ? "mutation"
+            : p.isUnlocked
+              ? "unlocked"
+              : "followed",
+        },
+      };
+    }),
+  };
+}
+
+export function ensurePlaybackPopLayers(
+  map: MapLibreMap,
+  basemapMode: BasemapMode,
+  points: PlaybackPopPoint[]
+) {
+  const isAerial = basemapMode === "luchtfoto";
+  const data = buildPlaybackPopGeoJson(points);
+
+  if (!map.getSource(PLAYBACK_POP_SOURCE_ID)) {
+    map.addSource(PLAYBACK_POP_SOURCE_ID, {
+      type: "geojson",
+      data,
+    });
+  } else {
+    const src = map.getSource(PLAYBACK_POP_SOURCE_ID) as
+      | GeoJSONSource
+      | undefined;
+    src?.setData(data);
+  }
+
+  const toneColorExpr: ExpressionSpecification = [
+    "match",
+    ["get", "tone"],
+    "mutation",
+    "#f59e0b",
+    "unlocked",
+    "#10b981",
+    "#2563eb",
+  ];
+
+  if (!map.getLayer(PLAYBACK_POP_LAYER_IDS.RING)) {
+    map.addLayer({
+      id: PLAYBACK_POP_LAYER_IDS.RING,
+      type: "circle",
+      source: PLAYBACK_POP_SOURCE_ID,
+      paint: {
+        "circle-radius": 18,
+        "circle-color": toneColorExpr,
+        "circle-opacity": 0.45,
+        "circle-stroke-width": 2,
+        "circle-stroke-color": toneColorExpr,
+        "circle-stroke-opacity": 0.75,
+      },
+    });
+  }
+
+  if (!map.getLayer(PLAYBACK_POP_LAYER_IDS.DOT)) {
+    map.addLayer({
+      id: PLAYBACK_POP_LAYER_IDS.DOT,
+      type: "circle",
+      source: PLAYBACK_POP_SOURCE_ID,
+      paint: {
+        "circle-radius": 8,
+        "circle-color": toneColorExpr,
+        "circle-stroke-width": 2.5,
+        "circle-stroke-color": "#ffffff",
+      },
+    });
+  }
+
+  if (!map.getLayer(PLAYBACK_POP_LAYER_IDS.LABEL)) {
+    map.addLayer({
+      id: PLAYBACK_POP_LAYER_IDS.LABEL,
+      type: "symbol",
+      source: PLAYBACK_POP_SOURCE_ID,
+      layout: {
+        "text-field": ["get", "displayLabel"],
+        "text-font": ["Liberation Sans Bold"],
+        "text-size": 12,
+        "text-offset": [0, -1.55],
+        "text-anchor": "bottom",
+        "text-allow-overlap": true,
+      },
+      paint: {
+        "text-color": isAerial ? "#ffffff" : "#0f172a",
+        "text-halo-color": isAerial
+          ? "rgba(15, 23, 42, 0.92)"
+          : "rgba(255, 255, 255, 0.98)",
+        "text-halo-width": 2.2,
+      },
+    });
+  }
+}
+
+export function syncPlaybackPopPoints(
+  map: MapLibreMap,
+  points: PlaybackPopPoint[]
+) {
+  const src = map.getSource(PLAYBACK_POP_SOURCE_ID) as
+    | GeoJSONSource
+    | undefined;
+  if (src && typeof src.setData === "function") {
+    src.setData(buildPlaybackPopGeoJson(points));
+  }
+}
+

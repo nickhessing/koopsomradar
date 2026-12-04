@@ -44,4 +44,8 @@ export {
   PeriodTimeline,
   type PeriodTimelineProps,
 } from "./period-timeline";
+export {
+  TimelinePlaybackHud,
+  type TimelinePlaybackHudProps,
+} from "./timeline-playback-hud";
 

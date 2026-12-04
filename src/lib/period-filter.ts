@@ -377,3 +377,136 @@ export function buildTransactionHistogram(
 
   return { minYear, maxYear, buckets, totalDated };
 }
+
+// =============================================================================
+// Tijdlijn-afspeelfunctie (Play-modus van eerste transactie t/m vandaag)
+// =============================================================================
+
+export interface TimelinePlaybackEvent {
+  code: string;
+  label: string;
+  /** ISO datum YYYY-MM-DD */
+  date: string;
+  centroidLngLat: [number, number];
+  koopsomCents?: number | null;
+  isMutation?: boolean;
+  isUnlocked?: boolean;
+}
+
+export interface TimelinePlaybackFrame {
+  /** Huidige afspeeldatum (ISO YYYY-MM-DD) */
+  dateIso: string;
+  /** Genormaliseerde voortgang 0..1 langs de volledige tijdspanne */
+  progress: number;
+  /** Percelen die op exact deze stap nieuw tevoorschijn poppen */
+  poppedEvents: TimelinePlaybackEvent[];
+  /** Duur van deze stap bij 1x snelheid (ms): kort voor lege maanden, langer bij pop-in */
+  baseDwellMs: number;
+}
+
+/**
+ * Bouwt een vloeiende reeks chronologische afspeelstappen vanaf de allereerste
+ * transactiedatum t/m vandaag, waarbij tussenliggende maanden soepel doorschuiven
+ * en elke echte perceelverkoop exact op zijn datum even blijft hangen zodat hij
+ * duidelijk op de kaart kan oppoppen.
+ */
+export function buildPlaybackFrames(
+  rawEvents: TimelinePlaybackEvent[],
+  now: Date = new Date()
+): {
+  startDate: string | null;
+  endDate: string;
+  events: TimelinePlaybackEvent[];
+  frames: TimelinePlaybackFrame[];
+} {
+  const todayUtc = new Date(
+    Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+  );
+  const endDate = toIsoDateOnly(todayUtc);
+
+  const normalized = rawEvents
+    .map((e) => {
+      const iso = normalizeIsoDate(e.date);
+      return iso ? { ...e, date: iso } : null;
+    })
+    .filter((e): e is TimelinePlaybackEvent => Boolean(e))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  if (normalized.length === 0) {
+    return { startDate: null, endDate, events: [], frames: [] };
+  }
+
+  const startDate = normalized[0].date;
+  const effectiveEnd =
+    normalized[normalized.length - 1].date > endDate
+      ? normalized[normalized.length - 1].date
+      : endDate;
+
+  const startDt = parseIsoUtc(startDate)!;
+  const endDt = parseIsoUtc(effectiveEnd)!;
+  const totalSpanMs = Math.max(86_400_000, endDt.getTime() - startDt.getTime());
+
+  // Groepeer events per exacte ISO-datum
+  const eventsByDate = new Map<string, TimelinePlaybackEvent[]>();
+  for (const ev of normalized) {
+    const arr = eventsByDate.get(ev.date) ?? [];
+    arr.push(ev);
+    eventsByDate.set(ev.date, arr);
+  }
+
+  // Bepaal tussenstappen (1 maand bij <= 6 jaar, 2 maanden bij langere reeksen)
+  const totalMonthsApprox = Math.max(
+    1,
+    Math.round(totalSpanMs / (30.4375 * 86_400_000))
+  );
+  const monthStride = totalMonthsApprox > 72 ? 2 : 1;
+
+  const dateSet = new Set<string>();
+  dateSet.add(startDate);
+  dateSet.add(effectiveEnd);
+  for (const evDate of eventsByDate.keys()) {
+    dateSet.add(evDate);
+  }
+
+  let cursor = new Date(
+    Date.UTC(startDt.getUTCFullYear(), startDt.getUTCMonth() + monthStride, 1)
+  );
+  while (cursor.getTime() < endDt.getTime()) {
+    dateSet.add(toIsoDateOnly(cursor));
+    cursor = new Date(
+      Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth() + monthStride, 1)
+    );
+  }
+
+  const sortedDates = Array.from(dateSet).sort();
+  const emptyStepsCount = sortedDates.filter((d) => !eventsByDate.has(d)).length;
+  // Zorg dat lege maanden samen maximaal ~6 seconden duren (soepel & energiek)
+  const emptyDwellMs = Math.max(
+    75,
+    Math.min(180, Math.round(5500 / Math.max(1, emptyStepsCount)))
+  );
+
+  const frames: TimelinePlaybackFrame[] = sortedDates.map((dateIso) => {
+    const dt = parseIsoUtc(dateIso)!;
+    const progress = Math.max(
+      0,
+      Math.min(1, (dt.getTime() - startDt.getTime()) / totalSpanMs)
+    );
+    const poppedEvents = eventsByDate.get(dateIso) ?? [];
+    const baseDwellMs = poppedEvents.length > 0 ? 1150 : emptyDwellMs;
+    return {
+      dateIso,
+      progress,
+      poppedEvents,
+      baseDwellMs,
+    };
+  });
+
+  return {
+    startDate,
+    endDate: effectiveEnd,
+    events: normalized,
+    frames,
+  };
+}
+

@@ -7,9 +7,12 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Pause,
+  Play,
   RotateCcw,
   X,
 } from "lucide-react";
+import type { TimelinePlaybackState } from "@/hooks/use-timeline-playback";
 import { cn } from "@/lib/utils";
 import {
   buildTransactionHistogram,
@@ -35,6 +38,10 @@ export interface PeriodTimelineProps {
   matchedCount?: number;
   /** Totaal aantal items vóór periodefilter */
   totalCount?: number;
+  /** Optionele chronologische afspeelbesturing (Play/Pause/Replay) */
+  playback?: TimelinePlaybackState;
+  /** Callback die wordt aangeroepen zodra de gebruiker op Play drukt */
+  onStartPlayback?: () => void;
   /** Uitlijning van de desktop-popover */
   align?: "left" | "right";
   /** Compacte variant (bijv. zwevend op de kaart) */
@@ -73,6 +80,8 @@ export function PeriodTimeline({
   transactionDates,
   matchedCount,
   totalCount,
+  playback,
+  onStartPlayback,
   align = "left",
   compact = false,
   className,
@@ -81,9 +90,43 @@ export function PeriodTimeline({
   const containerRef = React.useRef<HTMLDivElement>(null);
 
   const active = isPeriodFilterActive(value);
+  const playbackActive = Boolean(playback && playback.status !== "idle");
+  const isPlaying = playback?.status === "playing";
+  const isFinished = playback?.status === "finished";
   const shortLabel = formatPeriodShortLabel(value);
   const canStepForward = canStepPeriodForward(value);
   const fullYearSelected = getFullYearSelection(value);
+
+  const commitManualChange = React.useCallback(
+    (next: PeriodFilterValue) => {
+      if (playback?.status === "playing") {
+        playback.pause();
+      }
+      onChange(next);
+    },
+    [playback, onChange]
+  );
+
+  const handleReset = React.useCallback(() => {
+    if (playback && playback.status !== "idle") {
+      playback.stop();
+      return;
+    }
+    onChange(DEFAULT_PERIOD_FILTER);
+  }, [playback, onChange]);
+
+  const handlePlaybackToggle = React.useCallback(
+    (closePanel = false) => {
+      if (!playback || !playback.canPlay) return;
+      const willPlay = playback.status !== "playing";
+      playback.togglePlay();
+      if (willPlay) {
+        if (closePanel) setOpen(false);
+        onStartPlayback?.();
+      }
+    },
+    [playback, onStartPlayback]
+  );
 
   const histogram = React.useMemo(
     () => buildTransactionHistogram(transactionDates),
@@ -139,7 +182,7 @@ export function PeriodTimeline({
   }, [open]);
 
   const handlePresetClick = (preset: Exclude<PeriodPreset, "custom">) => {
-    onChange({ preset, from: null, to: null });
+    commitManualChange({ preset, from: null, to: null });
   };
 
   const handleStartSliderChange = (nextStart: number) => {
@@ -150,10 +193,10 @@ export function PeriodTimeline({
         ? `${histogram.maxYear}-12-31`
         : monthIndexToIso(endMonthIdx, histogram.minYear, true);
     if (safeStart <= 0 && endMonthIdx >= totalMonths) {
-      onChange(DEFAULT_PERIOD_FILTER);
+      handleReset();
       return;
     }
-    onChange({ preset: "custom", from: nextFrom, to: nextTo });
+    commitManualChange({ preset: "custom", from: nextFrom, to: nextTo });
   };
 
   const handleEndSliderChange = (nextEnd: number) => {
@@ -164,20 +207,20 @@ export function PeriodTimeline({
         : monthIndexToIso(startMonthIdx, histogram.minYear, false);
     const nextTo = monthIndexToIso(safeEnd, histogram.minYear, true);
     if (startMonthIdx <= 0 && safeEnd >= totalMonths) {
-      onChange(DEFAULT_PERIOD_FILTER);
+      handleReset();
       return;
     }
-    onChange({ preset: "custom", from: nextFrom, to: nextTo });
+    commitManualChange({ preset: "custom", from: nextFrom, to: nextTo });
   };
 
   const handleCustomDateChange = (side: "from" | "to", iso: string) => {
     const nextFrom = side === "from" ? iso || null : bounds.from;
     const nextTo = side === "to" ? iso || null : bounds.to;
     if (!nextFrom && !nextTo) {
-      onChange(DEFAULT_PERIOD_FILTER);
+      handleReset();
       return;
     }
-    onChange({ preset: "custom", from: nextFrom, to: nextTo });
+    commitManualChange({ preset: "custom", from: nextFrom, to: nextTo });
   };
 
   const isYearSelected = (year: number): boolean => {
@@ -208,10 +251,10 @@ export function PeriodTimeline({
           </div>
         </div>
         <div className="flex items-center gap-1">
-          {active && (
+          {(active || playbackActive) && (
             <button
               type="button"
-              onClick={() => onChange(DEFAULT_PERIOD_FILTER)}
+              onClick={handleReset}
               className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
             >
               <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
@@ -253,12 +296,43 @@ export function PeriodTimeline({
 
       {/* 2. Visuele Tijdsbalk met Mini-Histogram + Dubbele Bereik-Slider */}
       <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3">
-        <div className="mb-2 flex items-center justify-between text-[11px]">
+        <div className="mb-2 flex items-center justify-between gap-2 text-[11px]">
           <span className="font-medium text-slate-700">Tijdsbalk per jaar</span>
-          <span className="font-mono text-slate-400 tabular-nums">
-            {bounds.from ? bounds.from.slice(0, 7) : histogram.minYear} —{" "}
-            {bounds.to ? bounds.to.slice(0, 7) : histogram.maxYear}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-slate-400 tabular-nums">
+              {bounds.from ? bounds.from.slice(0, 7) : histogram.minYear} —{" "}
+              {bounds.to ? bounds.to.slice(0, 7) : histogram.maxYear}
+            </span>
+            {playback && playback.canPlay && (
+              <button
+                type="button"
+                onClick={() => handlePlaybackToggle(true)}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-semibold transition-colors cursor-pointer",
+                  isPlaying
+                    ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                    : "bg-slate-900 text-white hover:bg-slate-800"
+                )}
+              >
+                {isPlaying ? (
+                  <>
+                    <Pause className="h-2.5 w-2.5" strokeWidth={2.25} />
+                    Pauze
+                  </>
+                ) : isFinished ? (
+                  <>
+                    <RotateCcw className="h-2.5 w-2.5" strokeWidth={2.25} />
+                    Opnieuw
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-2.5 w-2.5" strokeWidth={2.25} />
+                    Speel af
+                  </>
+                )}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Klikbare jaarkolommen (histogram) */}
@@ -278,13 +352,13 @@ export function PeriodTimeline({
               <button
                 key={bucket.year}
                 type="button"
-                onClick={() =>
-                  onChange(
-                    isExactYear
-                      ? DEFAULT_PERIOD_FILTER
-                      : selectFullYear(bucket.year)
-                  )
-                }
+                onClick={() => {
+                  if (isExactYear) {
+                    handleReset();
+                  } else {
+                    commitManualChange(selectFullYear(bucket.year));
+                  }
+                }}
                 title={`${bucket.year}: ${bucket.count} ${bucket.count === 1 ? "transactie" : "transacties"} — klik om jaar ${bucket.year} te selecteren`}
                 className="group flex flex-col items-center gap-1 focus:outline-none cursor-pointer"
               >
@@ -397,28 +471,69 @@ export function PeriodTimeline({
     </div>
   );
 
+  const showPlayButton = Boolean(playback && playback.canPlay);
+
   return (
     <div ref={containerRef} className={cn("relative inline-flex", className)}>
-      {/* Rustige compacte tijdsbalk-pil met ‹ › stapknoppen */}
+      {/* Rustige compacte tijdsbalk-pil met Play-knop + ‹ › stapknoppen */}
       <div
         role="group"
         aria-label={VALID_PRESETS_LABEL}
         className={cn(
-          "inline-flex items-center rounded-xl border transition-all",
-          active
+          "relative inline-flex items-center overflow-hidden rounded-xl border transition-all",
+          active || playbackActive
             ? "border-slate-900/20 bg-slate-900 text-white shadow-sm"
             : "border-slate-200/90 bg-white/95 text-slate-700 shadow-sm backdrop-blur-md",
           compact ? "h-9" : "h-10"
         )}
       >
+        {showPlayButton && (
+          <button
+            type="button"
+            id="period-timeline-play"
+            onClick={() => handlePlaybackToggle(true)}
+            aria-label={
+              isPlaying
+                ? "Pauzeer tijdlijn"
+                : isFinished
+                  ? "Speel verkopen opnieuw af"
+                  : "Speel verkopen af door de tijd"
+            }
+            title={
+              isPlaying
+                ? "Pauzeer afspelen"
+                : isFinished
+                  ? "Speel opnieuw af vanaf de oudste verkoop"
+                  : "Speel alle verkopen af vanaf de eerste transactie tot vandaag"
+            }
+            className={cn(
+              "flex h-full items-center justify-center border-r px-2.5 transition-colors cursor-pointer",
+              active || playbackActive
+                ? isPlaying
+                  ? "border-white/15 bg-emerald-500 text-white hover:bg-emerald-400"
+                  : "border-white/15 text-emerald-300 hover:bg-white/10 hover:text-white"
+                : "border-slate-200/80 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800"
+            )}
+          >
+            {isPlaying ? (
+              <Pause className="h-3.5 w-3.5" strokeWidth={2.25} />
+            ) : isFinished ? (
+              <RotateCcw className="h-3.5 w-3.5" strokeWidth={2.25} />
+            ) : (
+              <Play className="h-3.5 w-3.5 fill-current" strokeWidth={1.75} />
+            )}
+          </button>
+        )}
+
         <button
           type="button"
-          onClick={() => onChange(stepPeriodFilter(value, -1))}
+          onClick={() => commitManualChange(stepPeriodFilter(value, -1))}
           aria-label="Vorige periode"
           title="Vorige periode"
           className={cn(
-            "flex h-full items-center justify-center rounded-l-xl px-1.5 transition-colors cursor-pointer",
-            active
+            "flex h-full items-center justify-center px-1.5 transition-colors cursor-pointer",
+            !showPlayButton && "rounded-l-xl",
+            active || playbackActive
               ? "text-white/75 hover:bg-white/10 hover:text-white"
               : "text-slate-400 hover:bg-slate-100 hover:text-slate-900"
           )}
@@ -433,7 +548,7 @@ export function PeriodTimeline({
           onClick={() => setOpen((o) => !o)}
           className={cn(
             "flex h-full items-center gap-1.5 px-2 text-xs font-medium transition-colors cursor-pointer",
-            active
+            active || playbackActive
               ? "text-white hover:bg-white/10"
               : "text-slate-700 hover:bg-slate-50 hover:text-slate-950"
           )}
@@ -441,23 +556,25 @@ export function PeriodTimeline({
           <CalendarRange
             className={cn(
               "h-3.5 w-3.5 shrink-0",
-              active ? "text-emerald-300" : "text-slate-400"
+              active || playbackActive ? "text-emerald-300" : "text-slate-400"
             )}
             strokeWidth={1.75}
           />
-          <span className="max-w-[138px] truncate sm:max-w-[180px]">
+          <span className="max-w-[130px] truncate sm:max-w-[180px]">
             {shortLabel}
           </span>
-          {active && matchedCount != null && totalCount != null && (
-            <span className="rounded-md bg-white/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-white">
-              {matchedCount}/{totalCount}
-            </span>
-          )}
+          {(active || playbackActive) &&
+            matchedCount != null &&
+            totalCount != null && (
+              <span className="rounded-md bg-white/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-white">
+                {matchedCount}/{totalCount}
+              </span>
+            )}
           <ChevronDown
             className={cn(
               "h-3 w-3 shrink-0 transition-transform",
               open && "rotate-180",
-              active ? "text-white/70" : "text-slate-400"
+              active || playbackActive ? "text-white/70" : "text-slate-400"
             )}
             strokeWidth={1.75}
           />
@@ -466,13 +583,13 @@ export function PeriodTimeline({
         <button
           type="button"
           disabled={!canStepForward}
-          onClick={() => onChange(stepPeriodFilter(value, 1))}
+          onClick={() => commitManualChange(stepPeriodFilter(value, 1))}
           aria-label="Volgende periode"
           title="Volgende periode"
           className={cn(
             "flex h-full items-center justify-center px-1.5 transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer",
-            !active && "rounded-r-xl",
-            active
+            !(active || playbackActive) && "rounded-r-xl",
+            active || playbackActive
               ? "text-white/75 hover:bg-white/10 hover:text-white"
               : "text-slate-400 hover:bg-slate-100 hover:text-slate-900"
           )}
@@ -480,16 +597,29 @@ export function PeriodTimeline({
           <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.75} />
         </button>
 
-        {active && (
+        {(active || playbackActive) && (
           <button
             type="button"
-            onClick={() => onChange(DEFAULT_PERIOD_FILTER)}
+            onClick={handleReset}
             aria-label="Reset periode naar alle perioden"
             title="Alle perioden tonen"
             className="flex h-full items-center justify-center rounded-r-xl border-l border-white/15 px-2 text-white/75 transition-colors hover:bg-white/10 hover:text-white cursor-pointer"
           >
             <X className="h-3 w-3" strokeWidth={2} />
           </button>
+        )}
+
+        {/* Subtiele voortgangslijn onderin de pil tijdens afspelen */}
+        {playbackActive && playback && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute right-0 bottom-0 left-0 h-[2px] bg-white/15"
+          >
+            <div
+              className="h-full bg-emerald-400 transition-[width] duration-150"
+              style={{ width: `${Math.round(playback.progress * 100)}%` }}
+            />
+          </div>
         )}
       </div>
 

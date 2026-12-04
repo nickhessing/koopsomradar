@@ -6,7 +6,12 @@ import { AddressSearch } from "./address-search";
 import { AreaPanel } from "./area-panel";
 import { CadastralMap, type CadastralMapHandle } from "./cadastral-map";
 import { SelectionPanel } from "./selection-panel";
-import { FeedbackBanner, LegalFooter, PeriodTimeline } from "@/components/ui";
+import {
+  FeedbackBanner,
+  LegalFooter,
+  PeriodTimeline,
+  TimelinePlaybackHud,
+} from "@/components/ui";
 import type {
   InteractionMode,
   MapAreaOverlayItem,
@@ -31,6 +36,7 @@ import {
   usePortfolioQuery,
   useUnfollowParcelsMutation,
 } from "@/hooks/use-portfolio";
+import { useTimelinePlayback } from "@/hooks/use-timeline-playback";
 import { cn, lngLatToWebMercator } from "@/lib/utils";
 import {
   useMapPreferences,
@@ -41,6 +47,7 @@ import {
   getEffectiveTransactionDate,
   isDateInPeriod,
   isPeriodFilterActive,
+  type TimelinePlaybackEvent,
 } from "@/lib/period-filter";
 
 interface ActionFeedbackState {
@@ -441,6 +448,51 @@ export function KaartExplorer() {
     }
     return dates;
   }, [portfolioByCode, selectedParcels]);
+
+  const playbackEvents = React.useMemo<TimelinePlaybackEvent[]>(() => {
+    const seen = new Set<string>();
+    const out: TimelinePlaybackEvent[] = [];
+    for (const item of Object.values(portfolioByCode)) {
+      seen.add(item.kadastraleAanduiding);
+      const effDate = getEffectiveTransactionDate(item);
+      if (!effDate) continue;
+      out.push({
+        code: item.kadastraleAanduiding,
+        label: item.bagAdres ?? item.kadastraleAanduiding,
+        date: effDate,
+        centroidLngLat: item.centroidLngLat,
+        koopsomCents: item.unlockedKoopsomCents,
+        isMutation: item.hasUnreadMutation,
+        isUnlocked: item.unlockedKoopsomCents != null,
+      });
+    }
+    for (const sel of selectedParcels) {
+      if (seen.has(sel.kadastraleAanduiding)) continue;
+      if (!sel.latestTransactiedatum) continue;
+      out.push({
+        code: sel.kadastraleAanduiding,
+        label: sel.bagAdres ?? sel.kadastraleAanduiding,
+        date: sel.latestTransactiedatum,
+        centroidLngLat: sel.centroidLngLat,
+        koopsomCents: null,
+        isMutation: false,
+        isUnlocked: false,
+      });
+    }
+    return out;
+  }, [portfolioByCode, selectedParcels]);
+
+  const playback = useTimelinePlayback({
+    events: playbackEvents,
+    onPeriodChange: setPeriodFilter,
+  });
+
+  const handleFocusPlaybackEvent = React.useCallback(
+    (ev: TimelinePlaybackEvent) => {
+      mapRef.current?.flyTo(ev.centroidLngLat, 17.8);
+    },
+    []
+  );
 
   const mapVisiblePortfolioByCode = React.useMemo(() => {
     if (!periodActive) return portfolioByCode;
@@ -1079,6 +1131,7 @@ export function KaartExplorer() {
           portfolioLookup={portfolioByCode}
           overviewPoints={overviewPoints}
           areaOverlays={areaOverlays}
+          playbackPopPoints={playback.recentPoppedEvents}
           colorMetric={colorMetric}
           onColorMetricChange={setColorMetric}
           showLegend={
@@ -1088,6 +1141,16 @@ export function KaartExplorer() {
           onSelectParcelsBatch={handleSelectParcelsBatch}
           onOneClickUnlockMutation={handleOneClickUnlockMutation}
         />
+
+        {/* Zwevende tijdlijn-afspeelbalk + live opgepopt perceelkaartje */}
+        {playback.status !== "idle" && (
+          <div className="pointer-events-none absolute right-14 bottom-[7.75rem] left-3 z-30 flex justify-center sm:inset-x-3 sm:bottom-[5.5rem] xl:bottom-4">
+            <TimelinePlaybackHud
+              playback={playback}
+              onFocusEvent={handleFocusPlaybackEvent}
+            />
+          </div>
+        )}
 
         {/* Zwevende feedback-toast wanneer SelectionPanel niet open is */}
         {!hasParcelPanel && actionFeedback && (
@@ -1121,6 +1184,7 @@ export function KaartExplorer() {
               transactionDates={allTransactionDates}
               matchedCount={periodMatchCounts.matched}
               totalCount={periodMatchCounts.total}
+              playback={playback}
               align="left"
               compact
             />

@@ -26,6 +26,7 @@ import {
   MIN_PARCEL_INTERACTION_ZOOM,
   OVERVIEW_LAYER_IDS,
   OVERVIEW_SOURCE_ID,
+  PLAYBACK_POP_LAYER_IDS,
   PRICE_COLOR_METRIC_META,
   PRICE_LEGEND_GRADIENT,
   computeDynamicPriceScale,
@@ -33,16 +34,19 @@ import {
   ensureAreaOverlayLayers,
   ensureBrkCadastralLayers,
   ensureOverviewLayers,
+  ensurePlaybackPopLayers,
   loadBasemapStyle,
   parseBrkParcelFeature,
   syncAreaOverlays,
   syncOverviewPoints,
   syncParcelSelectionLayers,
+  syncPlaybackPopPoints,
   type BasemapMode,
   type InteractionMode,
   type MapAreaOverlayItem,
   type OverviewParcelPoint,
   type ParcelLayerVisualState,
+  type PlaybackPopPoint,
   type PriceColorMetric,
 } from "@/lib/pdok/map-config";
 import type { SelectedParcel } from "@/lib/pdok/types";
@@ -88,6 +92,8 @@ interface CadastralMapProps {
   overviewPoints?: OverviewParcelPoint[];
   /** Gebiedsgrenzen (steden, wijken, buurten, PC4, PC6) voor kaartweergave */
   areaOverlays?: MapAreaOverlayItem[];
+  /** Percelen die zojuist in de tijdlijn-afspeelmodus zijn opgepopt (GPU ripple + label) */
+  playbackPopPoints?: PlaybackPopPoint[];
   /** Toon kaartlegenda (blauw / groenschaal / mutatie-pulse) */
   showLegend?: boolean;
   /** Optioneel gecontroleerde kleurschaal-modus: koopsom, €/m² binnenruimte of €/m² perceel */
@@ -128,6 +134,7 @@ const EMPTY_PRICE_MAP: Record<string, number> = {};
 const EMPTY_PARCEL_RECORD: Record<string, PortfolioParcelItem> = {};
 const EMPTY_OVERVIEW_POINTS: OverviewParcelPoint[] = [];
 const EMPTY_AREA_OVERLAYS: MapAreaOverlayItem[] = [];
+const EMPTY_PLAYBACK_POP_POINTS: PlaybackPopPoint[] = [];
 const COLOR_METRIC_ORDER: PriceColorMetric[] = [
   "koopsom",
   "per_m2_woon",
@@ -158,6 +165,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       portfolioLookup = EMPTY_PARCEL_RECORD,
       overviewPoints = EMPTY_OVERVIEW_POINTS,
       areaOverlays = EMPTY_AREA_OVERLAYS,
+      playbackPopPoints = EMPTY_PLAYBACK_POP_POINTS,
       showLegend = false,
       colorMetric: controlledColorMetric,
       onColorMetricChange,
@@ -306,6 +314,8 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     const activeColorMetricRef = React.useRef<PriceColorMetric>(activeColorMetric);
     const overviewPointsRef = React.useRef<OverviewParcelPoint[]>(overviewPoints);
     const areaOverlaysRef = React.useRef<MapAreaOverlayItem[]>(areaOverlays);
+    const playbackPopPointsRef =
+      React.useRef<PlaybackPopPoint[]>(playbackPopPoints);
     const interactionModeRef = React.useRef<InteractionMode>(interactionMode);
     const basemapModeRef = React.useRef<BasemapMode>(basemapMode);
     const mutationParcelsRef = React.useRef(mutationParcels);
@@ -319,6 +329,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     activeColorMetricRef.current = activeColorMetric;
     overviewPointsRef.current = overviewPoints;
     areaOverlaysRef.current = areaOverlays;
+    playbackPopPointsRef.current = playbackPopPoints;
     interactionModeRef.current = interactionMode;
     basemapModeRef.current = basemapMode;
     mutationParcelsRef.current = mutationParcels;
@@ -623,6 +634,11 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               map,
               basemapModeRef.current,
               areaOverlaysRef.current
+            );
+            ensurePlaybackPopLayers(
+              map,
+              basemapModeRef.current,
+              playbackPopPointsRef.current
             );
             setIsStyleLoading(false);
             syncViewportBounds();
@@ -965,6 +981,55 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       if (!map) return;
       syncAreaOverlays(map, areaOverlays);
     }, [areaOverlays]);
+
+    // Synchroniseer tijdlijn-afspeel pop-in punten + 60fps GPU ripple-ring animatie
+    React.useEffect(() => {
+      const map = mapRef.current;
+      if (!map) return;
+      syncPlaybackPopPoints(map, playbackPopPoints);
+    }, [playbackPopPoints]);
+
+    React.useEffect(() => {
+      if (playbackPopPoints.length === 0) return;
+
+      let frameId = 0;
+      const startTime = performance.now();
+      let lastPaint = 0;
+
+      const animatePopRipple = (now: number) => {
+        if (now - lastPaint >= 40) {
+          lastPaint = now;
+          const map = mapRef.current;
+          if (map && map.isStyleLoaded()) {
+            const elapsed = (now - startTime) / 1000;
+            const t = (elapsed % 1.15) / 1.15; // 0..1 uitdijende golf
+            const eased = 1 - (1 - t) * (1 - t); // ease-out
+
+            if (map.getLayer(PLAYBACK_POP_LAYER_IDS.RING)) {
+              map.setPaintProperty(
+                PLAYBACK_POP_LAYER_IDS.RING,
+                "circle-radius",
+                9 + eased * 34
+              );
+              map.setPaintProperty(
+                PLAYBACK_POP_LAYER_IDS.RING,
+                "circle-opacity",
+                (1 - eased) * 0.55
+              );
+              map.setPaintProperty(
+                PLAYBACK_POP_LAYER_IDS.RING,
+                "circle-stroke-opacity",
+                (1 - eased) * 0.85
+              );
+            }
+          }
+        }
+        frameId = window.requestAnimationFrame(animatePopRipple);
+      };
+
+      frameId = window.requestAnimationFrame(animatePopRipple);
+      return () => window.cancelAnimationFrame(frameId);
+    }, [playbackPopPoints]);
 
     // 60fps GPU Pulse-animatie voor percelen met `has_unread_mutation = true` (zowel z >= 17 als z < 17!)
     React.useEffect(() => {
