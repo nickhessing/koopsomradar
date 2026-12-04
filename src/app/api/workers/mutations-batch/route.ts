@@ -15,7 +15,12 @@ const BatchBodySchema = z.object({
         parcelId: z.string().min(1),
         kadastraleAanduiding: z.string().min(3),
         bagAdres: z.string().nullable(),
+        postcode: z.string().nullable().optional(),
+        huisnummer: z.string().nullable().optional(),
+        previousLatestTransactiedatum: z.string().nullable().optional(),
         previousActualiteit: z.string().nullable(),
+        followerCount: z.number().int().min(0).optional(),
+        consecutiveFailures: z.number().int().min(0).optional(),
       })
     )
     .max(MUTATION_BATCH_SIZE),
@@ -49,6 +54,7 @@ export async function POST(request: NextRequest) {
       batchIndex: parsed.data.batchIndex,
       parcels: parsed.data.parcels,
       simulateMutation: parsed.data.simulateMutation,
+      origin: request.nextUrl.origin,
     });
 
     return NextResponse.json(result);

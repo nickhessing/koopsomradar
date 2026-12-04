@@ -195,3 +195,232 @@ export async function sendMutationDigestEmail(params: {
     return { sent: false, reason: (err as Error).message, htmlPreview };
   }
 }
+
+export interface SmartNotificationEmailItem {
+  kadastraleAanduiding: string;
+  bagAdres: string | null;
+  eventType:
+    | "transaction_detected"
+    | "woz_updated"
+    | "energielabel_changed"
+    | "surface_area_changed";
+  eventDate: string;
+  previousValue?: Record<string, unknown> | null;
+  newValue?: Record<string, unknown>;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function formatSmartEventBadgeAndDetail(item: SmartNotificationEmailItem): {
+  badgeText: string;
+  badgeBg: string;
+  badgeColor: string;
+  detailText: string;
+} {
+  if (item.eventType === "woz_updated") {
+    const val =
+      typeof item.newValue?.wozWaardeEuro === "number"
+        ? `€ ${Math.round(item.newValue.wozWaardeEuro).toLocaleString("nl-NL")}`
+        : "Bijgewerkt";
+    const deltaPct =
+      typeof item.newValue?.deltaPct === "number"
+        ? ` (${item.newValue.deltaPct >= 0 ? "+" : ""}${item.newValue.deltaPct
+            .toFixed(1)
+            .replace(".", ",")}%)`
+        : "";
+    return {
+      badgeText: "WOZ-waarde",
+      badgeBg: "#ecfdf5",
+      badgeColor: "#047857",
+      detailText: `${val}${deltaPct} · ${formatDutchDate(item.eventDate)}`,
+    };
+  }
+
+  if (item.eventType === "energielabel_changed") {
+    const prev = String(item.previousValue?.energielabel ?? "–");
+    const next = String(item.newValue?.energielabel ?? "–");
+    return {
+      badgeText: "Energielabel",
+      badgeBg: "#eff6ff",
+      badgeColor: "#1d4ed8",
+      detailText: `${prev} → ${next}`,
+    };
+  }
+
+  return {
+    badgeText: "Transactie",
+    badgeBg: "#fffbeb",
+    badgeColor: "#b45309",
+    detailText: formatDutchDate(item.eventDate),
+  };
+}
+
+/**
+ * Bouwt een slimme, AVG- & Kadaster-compliant verzamel- of directe e-mail
+ * die verkooptransacties, WOZ-updates en energielabel-wijzigingen gebundeld
+ * en zonder eigenaarsgegevens presenteert.
+ */
+export function buildSmartNotificationEmailHtml(params: {
+  recipientName?: string | null;
+  items: SmartNotificationEmailItem[];
+  mode: "instant" | "digest";
+  appUrl?: string;
+}): string {
+  const baseUrl = (params.appUrl ?? getAppUrl()).replace(/\/$/, "");
+  const count = params.items.length;
+  const txCount = params.items.filter(
+    (i) => i.eventType === "transaction_detected"
+  ).length;
+  const wozCount = params.items.filter(
+    (i) => i.eventType === "woz_updated"
+  ).length;
+
+  const headlineParts: string[] = [];
+  if (txCount > 0) {
+    headlineParts.push(
+      `${txCount} ${txCount === 1 ? "transactie" : "transacties"}`
+    );
+  }
+  if (wozCount > 0) {
+    headlineParts.push(
+      `${wozCount} ${wozCount === 1 ? "WOZ-update" : "WOZ-updates"}`
+    );
+  }
+  const otherCount = count - txCount - wozCount;
+  if (otherCount > 0) {
+    headlineParts.push(
+      `${otherCount} ${otherCount === 1 ? "kenmerkwijziging" : "kenmerkwijzigingen"}`
+    );
+  }
+
+  const headline =
+    headlineParts.length > 0
+      ? headlineParts.join(" · ")
+      : `${count} nieuwe ${count === 1 ? "wijziging" : "wijzigingen"}`;
+
+  const rowsHtml = params.items
+    .map((item) => {
+      const meta = formatSmartEventBadgeAndDetail(item);
+      return `
+        <tr>
+          <td style="padding: 10px 12px; border-bottom: 1px solid #e2e8f0; white-space: nowrap;">
+            <span style="display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; background: ${meta.badgeBg}; color: ${meta.badgeColor};">
+              ${escapeHtml(meta.badgeText)}
+            </span>
+          </td>
+          <td style="padding: 10px 12px; border-bottom: 1px solid #e2e8f0;">
+            <div style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; font-size: 12px; color: #0f172a;">
+              ${escapeHtml(item.kadastraleAanduiding)}
+            </div>
+            <div style="font-size: 12px; color: #475569; margin-top: 2px;">
+              ${escapeHtml(item.bagAdres ?? "Kadastraal perceel")}
+            </div>
+          </td>
+          <td style="padding: 10px 12px; border-bottom: 1px solid #e2e8f0; font-size: 12px; font-weight: 600; color: #0f172a; white-space: nowrap; text-align: right;">
+            ${escapeHtml(meta.detailText)}
+          </td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  return `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 620px; margin: 0 auto; color: #0f172a; background: #ffffff; padding: 24px;">
+      <div style="border-bottom: 1px solid #e2e8f0; padding-bottom: 14px; margin-bottom: 20px;">
+        <span style="font-size: 18px; font-weight: 700; color: #0f172a;">Koopsom<span style="color: #2563eb;">Radar</span></span>
+        <span style="margin-left: 8px; font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em;">
+          ${params.mode === "instant" ? "Directe Melding" : "Portefeuille Overzicht"}
+        </span>
+      </div>
+
+      <h2 style="margin: 0 0 8px 0; font-size: 18px; color: #0f172a;">
+        ${escapeHtml(headline)}
+      </h2>
+      <p style="margin: 0 0 18px 0; font-size: 14px; line-height: 1.6; color: #475569;">
+        ${
+          params.recipientName
+            ? `Beste ${escapeHtml(params.recipientName)},`
+            : "Beste gebruiker,"
+        }
+        er ${count === 1 ? "is een nieuwe gebeurtenis" : `zijn ${count} nieuwe gebeurtenissen`} gedetecteerd in je gevolgde portefeuille.
+        Elke wijziging wordt eenmalig gemeld op basis van jouw meldingsvoorkeuren.
+      </p>
+
+      <table style="width: 100%; border-collapse: collapse; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
+        <thead>
+          <tr style="background: #f8fafc;">
+            <th style="padding: 8px 12px; text-align: left; font-size: 11px; color: #64748b; text-transform: uppercase;">Type</th>
+            <th style="padding: 8px 12px; text-align: left; font-size: 11px; color: #64748b; text-transform: uppercase;">Perceel</th>
+            <th style="padding: 8px 12px; text-align: right; font-size: 11px; color: #64748b; text-transform: uppercase;">Detail</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+        </tbody>
+      </table>
+
+      <div style="margin-top: 22px;">
+        <a href="${baseUrl}/dashboard/meldingen" style="display: inline-block; background: #0f172a; color: #ffffff; text-decoration: none; font-size: 13px; font-weight: 600; padding: 11px 18px; border-radius: 8px;">
+          Bekijk meldingen &amp; voorkeuren →
+        </a>
+      </div>
+
+      <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 24px 0 14px 0;" />
+      <p style="margin: 0; font-size: 11px; line-height: 1.5; color: #94a3b8;">
+        KoopsomRadar is een onafhankelijke commerciële dienst en maakt geen onderdeel uit van het Kadaster.
+        Kaartgegevens: © Kadaster (CC-BY) | BAG. In overeenstemming met de AVG worden geen namen van natuurlijke personen of eigenaren opgeslagen of verzonden.
+      </p>
+    </div>
+  `;
+}
+
+export async function sendSmartNotificationEmail(params: {
+  to: string;
+  recipientName?: string | null;
+  items: SmartNotificationEmailItem[];
+  mode: "instant" | "digest";
+  appUrl?: string;
+}): Promise<EmailDispatchResult & { htmlPreview: string }> {
+  const htmlPreview = buildSmartNotificationEmailHtml({
+    recipientName: params.recipientName,
+    items: params.items,
+    mode: params.mode,
+    appUrl: params.appUrl,
+  });
+
+  const cfg = getResendConfig();
+  if (!cfg.configured || !cfg.apiKey) {
+    return { sent: false, reason: "resend_unconfigured", htmlPreview };
+  }
+
+  const resend = new Resend(cfg.apiKey);
+  const count = params.items.length;
+  const subject =
+    params.mode === "instant"
+      ? `KoopsomRadar Alert: ${count} nieuwe ${count === 1 ? "wijziging" : "wijzigingen"} in je portefeuille`
+      : `KoopsomRadar Overzicht: ${count} nieuwe ${count === 1 ? "wijziging" : "wijzigingen"}`;
+
+  try {
+    const response = await resend.emails.send({
+      from: cfg.fromEmail,
+      to: [params.to],
+      subject,
+      html: htmlPreview,
+    });
+
+    if (response.error) {
+      return { sent: false, reason: response.error.message, htmlPreview };
+    }
+
+    return { sent: true, messageId: response.data?.id, htmlPreview };
+  } catch (err) {
+    return { sent: false, reason: (err as Error).message, htmlPreview };
+  }
+}
+

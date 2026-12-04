@@ -47,13 +47,15 @@ model User {
   currentPeriodEnd     DateTime?        @map("current_period_end") @db.Timestamptz(6)
   createdAt            DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  billingProfile     BillingProfile?
-  invoices           Invoice[]
-  parcelUnlocks      UserParcelUnlock[]
-  followedParcels    FollowedParcel[]
-  followedAreas      FollowedArea[]
-  creditTransactions CreditTransaction[]
-  notifications      Notification[]
+  billingProfile         BillingProfile?
+  invoices               Invoice[]
+  parcelUnlocks          UserParcelUnlock[]
+  followedParcels        FollowedParcel[]
+  followedAreas          FollowedArea[]
+  creditTransactions     CreditTransaction[]
+  notifications          Notification[]
+  notificationPreference NotificationPreference?
+  notificationDeliveries NotificationDelivery[]
 
   @@map("users")
 }
@@ -120,11 +122,14 @@ model Parcel {
   actualiteitRechtensituatie DateTime? @map("actualiteit_rechtensituatie") @db.Timestamptz(6)
   lastCheckedAt              DateTime? @map("last_checked_at") @db.Timestamptz(6)
 
-  priceHistory    ParcelPriceHistory[]
-  wozHistory      ParcelWozHistory[]
-  userUnlocks     UserParcelUnlock[]
-  followedParcels FollowedParcel[]
-  notifications   Notification[]
+  priceHistory           ParcelPriceHistory[]
+  wozHistory             ParcelWozHistory[]
+  sourceStates           ParcelSourceState[]
+  events                 ParcelEvent[]
+  userUnlocks            UserParcelUnlock[]
+  followedParcels        FollowedParcel[]
+  notifications          Notification[]
+  notificationDeliveries NotificationDelivery[]
 
   @@index([centroidX, centroidY], map: "idx_parcels_centroid_xy")
   @@index([lastCheckedAt], map: "idx_parcels_last_checked_at")
@@ -146,6 +151,45 @@ model ParcelWozHistory {
   @@unique([parcelId, peildatum], map: "uq_parcel_woz_history_parcel_peildatum")
   @@index([parcelId, peildatum], map: "idx_parcel_woz_history_parcel_peildatum")
   @@map("parcel_woz_history")
+}
+
+model ParcelSourceState {
+  parcelId            String    @map("parcel_id") @db.Uuid
+  source              String
+  lastFetchedAt       DateTime? @map("last_fetched_at") @db.Timestamptz(6)
+  lastChangedAt       DateTime? @map("last_changed_at") @db.Timestamptz(6)
+  nextRefreshAt       DateTime  @default(now()) @map("next_refresh_at") @db.Timestamptz(6)
+  contentHash         String?   @map("content_hash")
+  status              String    @default("ok")
+  consecutiveFailures Int       @default(0) @map("consecutive_failures")
+  lastError           String?   @map("last_error")
+  updatedAt           DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  parcel Parcel @relation(fields: [parcelId], references: [id], onDelete: Cascade)
+
+  @@id([parcelId, source])
+  @@index([source, nextRefreshAt], map: "idx_parcel_source_state_due")
+  @@map("parcel_source_state")
+}
+
+model ParcelEvent {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  parcelId      String   @map("parcel_id") @db.Uuid
+  eventType     String   @map("event_type")
+  eventDate     DateTime @map("event_date") @db.Date
+  dedupeKey     String   @unique(map: "uq_parcel_events_dedupe_key") @map("dedupe_key")
+  previousValue Json?    @map("previous_value") @db.JsonB
+  newValue      Json     @map("new_value") @db.JsonB
+  source        String
+  detectedAt    DateTime @default(now()) @map("detected_at") @db.Timestamptz(6)
+
+  parcel        Parcel                 @relation(fields: [parcelId], references: [id], onDelete: Cascade)
+  notifications Notification[]
+  deliveries    NotificationDelivery[]
+
+  @@index([parcelId, detectedAt], map: "idx_parcel_events_parcel_detected")
+  @@index([detectedAt], map: "idx_parcel_events_detected")
+  @@map("parcel_events")
 }
 
 model ParcelPriceHistory {
@@ -215,16 +259,80 @@ model Notification {
   id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   userId    String   @map("user_id") @db.Uuid
   parcelId  String?  @map("parcel_id") @db.Uuid
+  eventId   String?  @map("event_id") @db.Uuid
+  eventType String   @default("transaction_detected") @map("event_type")
+  dedupeKey String?  @unique(map: "uq_notifications_dedupe_key") @map("dedupe_key")
   title     String
   message   String
   isRead    Boolean  @default(false) @map("is_read")
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
-  parcel Parcel? @relation(fields: [parcelId], references: [id], onDelete: SetNull)
+  user   User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parcel Parcel?      @relation(fields: [parcelId], references: [id], onDelete: SetNull)
+  event  ParcelEvent? @relation(fields: [eventId], references: [id], onDelete: SetNull)
 
   @@index([userId], map: "idx_notifications_user_id")
   @@map("notifications")
+}
+
+model NotificationPreference {
+  userId                    String   @id @map("user_id") @db.Uuid
+  inAppEnabled              Boolean  @default(true) @map("in_app_enabled")
+  emailCadence              String   @default("daily_digest") @map("email_cadence")
+  notifyTransactions        Boolean  @default(true) @map("notify_transactions")
+  notifyWozUpdates          Boolean  @default(true) @map("notify_woz_updates")
+  notifyEnergielabelChanges Boolean  @default(false) @map("notify_energielabel_changes")
+  notifyFollowedAreas       Boolean  @default(true) @map("notify_followed_areas")
+  minWozChangePct           Float    @default(0) @map("min_woz_change_pct")
+  quietHoursStart           Int?     @map("quiet_hours_start") @db.SmallInt
+  quietHoursEnd             Int?     @map("quiet_hours_end") @db.SmallInt
+  digestHourCet             Int      @default(7) @map("digest_hour_cet") @db.SmallInt
+  updatedAt                 DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("notification_preferences")
+}
+
+model NotificationDelivery {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  eventId           String?   @map("event_id") @db.Uuid
+  parcelId          String?   @map("parcel_id") @db.Uuid
+  channel           String
+  dedupeKey         String    @unique(map: "uq_notification_deliveries_dedupe_key") @map("dedupe_key")
+  status            String    @default("pending")
+  attempts          Int       @default(0)
+  scheduledFor      DateTime  @default(now()) @map("scheduled_for") @db.Timestamptz(6)
+  sentAt            DateTime? @map("sent_at") @db.Timestamptz(6)
+  providerMessageId String?   @map("provider_message_id")
+  lastError         String?   @map("last_error")
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user   User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event  ParcelEvent? @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  parcel Parcel?      @relation(fields: [parcelId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt], map: "idx_notification_deliveries_user_created")
+  @@map("notification_deliveries")
+}
+
+model PipelineRun {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  pipelineName   String    @map("pipeline_name")
+  triggerSource  String    @map("trigger_source")
+  status         String    @default("running")
+  itemsScanned   Int       @default(0) @map("items_scanned")
+  itemsUpdated   Int       @default(0) @map("items_updated")
+  eventsEmitted  Int       @default(0) @map("events_emitted")
+  deliveriesSent Int       @default(0) @map("deliveries_sent")
+  errorCount     Int       @default(0) @map("error_count")
+  metricsJson    Json      @default("{}") @map("metrics_json") @db.JsonB
+  startedAt      DateTime  @default(now()) @map("started_at") @db.Timestamptz(6)
+  finishedAt     DateTime? @map("finished_at") @db.Timestamptz(6)
+
+  @@index([pipelineName, startedAt], map: "idx_pipeline_runs_name_started")
+  @@map("pipeline_runs")
 }
 
 model FollowedArea {

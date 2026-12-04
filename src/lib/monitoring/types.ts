@@ -1,4 +1,5 @@
 import type { DigestMutationItem } from "@/lib/email/resend";
+import type { ParcelEventType } from "@/lib/pipeline/types";
 
 export interface UncheckedParcelCandidate {
   parcelId: string;
@@ -8,6 +9,8 @@ export interface UncheckedParcelCandidate {
   huisnummer?: string | null;
   previousLatestTransactiedatum?: string | null;
   previousActualiteit: string | null;
+  followerCount?: number;
+  consecutiveFailures?: number;
 }
 
 export interface NotificationItem {
@@ -15,6 +18,7 @@ export interface NotificationItem {
   userId: string;
   parcelId: string | null;
   kadastraleAanduiding: string | null;
+  eventType?: ParcelEventType;
   title: string;
   message: string;
   isRead: boolean;
@@ -33,6 +37,7 @@ export interface BatchWorkerResult {
   checkedCount: number;
   mutationsDetected: number;
   notificationsCreated: number;
+  outboxDeliveriesEnqueued?: number;
   changedParcels: Array<{
     kadastraleAanduiding: string;
     previousActualiteit: string | null;
@@ -46,6 +51,7 @@ export interface DigestDispatchSummary {
   usersWithMutations: number;
   emailsSent: number;
   emailsSkippedUnconfigured: number;
+  deliveriesProcessed?: number;
   sampleHtmlPreview: string | null;
 }
 
@@ -58,4 +64,5 @@ export interface SchedulerRunSummary {
   batchesEnqueued: number;
   batchesProcessedInline: BatchWorkerResult[];
   digestSummary: DigestDispatchSummary | null;
+  wozRefreshedCount?: number;
 }

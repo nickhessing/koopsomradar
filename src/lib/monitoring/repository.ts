@@ -13,10 +13,18 @@ import type {
 const NEUTRAL_MUTATION_TITLE =
   "Nieuwe kadastrale mutatie / transactie geregistreerd";
 
+export interface BulkParcelCheckUpdate {
+  parcelId: string;
+  kadastraleAanduiding: string;
+  newActualiteit: string;
+  newLatestTransactiedatum: string | null;
+}
+
 export interface MonitoringRepository {
   getUncheckedFollowedParcels(
     forceRecheck?: boolean
   ): Promise<UncheckedParcelCandidate[]>;
+  bulkUpdateParcelCheckResults(items: BulkParcelCheckUpdate[]): Promise<void>;
   recordParcelCheckResult(params: {
     parcelId: string;
     kadastraleAanduiding: string;
@@ -106,6 +114,30 @@ class PrismaMonitoringRepository implements MonitoringRepository {
     }));
   }
 
+  async bulkUpdateParcelCheckResults(
+    items: BulkParcelCheckUpdate[]
+  ): Promise<void> {
+    if (items.length === 0) return;
+
+    const ids = items.map((i) => i.parcelId);
+    const actualiteiten = items.map((i) => i.newActualiteit);
+    const txDates = items.map((i) => i.newLatestTransactiedatum ?? null);
+
+    await prisma.$executeRaw`
+      UPDATE parcels p
+      SET
+        actualiteit_rechtensituatie = u.actualiteit::timestamptz,
+        latest_transactiedatum = COALESCE(u.tx_date::date, p.latest_transactiedatum),
+        last_checked_at = NOW()
+      FROM UNNEST(
+        ${ids}::text[],
+        ${actualiteiten}::text[],
+        ${txDates}::text[]
+      ) AS u(id, actualiteit, tx_date)
+      WHERE p.id = u.id::uuid
+    `;
+  }
+
   async recordParcelCheckResult(params: {
     parcelId: string;
     kadastraleAanduiding: string;
@@ -148,6 +180,7 @@ class PrismaMonitoringRepository implements MonitoringRepository {
           data: {
             userId: follower.user_id,
             parcelId: params.parcelId,
+            eventType: "transaction_detected",
             title: NEUTRAL_MUTATION_TITLE,
             message,
             isRead: false,
@@ -227,6 +260,7 @@ class PrismaMonitoringRepository implements MonitoringRepository {
       userId: r.userId,
       parcelId: r.parcelId,
       kadastraleAanduiding: r.parcel?.kadastraleAanduiding ?? null,
+      eventType: (r.eventType as NotificationItem["eventType"]) ?? "transaction_detected",
       title: r.title,
       message: r.message,
       isRead: r.isRead,
@@ -310,7 +344,35 @@ export function getLastSchedulerRun(): SchedulerRunSummary | null {
   return getDemoMonitoringState().lastRunSummary;
 }
 
+export function pushDemoNotification(
+  userId: string,
+  item: NotificationItem
+): void {
+  const mon = getDemoMonitoringState();
+  const list = mon.notificationsByUser.get(userId) ?? [];
+  list.unshift(item);
+  mon.notificationsByUser.set(userId, list);
+}
+
 class InMemoryDemoMonitoringRepository implements MonitoringRepository {
+  async bulkUpdateParcelCheckResults(
+    items: BulkParcelCheckUpdate[]
+  ): Promise<void> {
+    const store = getDemoStore();
+    const mon = getDemoMonitoringState();
+    const nowIso = new Date().toISOString();
+    for (const item of items) {
+      const parcel = store.parcelsByCode.get(item.kadastraleAanduiding);
+      if (parcel) {
+        parcel.actualiteitRechtensituatie = item.newActualiteit;
+        if (item.newLatestTransactiedatum) {
+          parcel.latestTransactiedatum = item.newLatestTransactiedatum;
+        }
+      }
+      mon.lastCheckedAtByCode.set(item.kadastraleAanduiding, nowIso);
+    }
+  }
+
   async getUncheckedFollowedParcels(
     forceRecheck = false
   ): Promise<UncheckedParcelCandidate[]> {

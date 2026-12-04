@@ -6,7 +6,11 @@ import {
   getLastSchedulerRun,
   getMonitoringRepository,
 } from "@/lib/monitoring/repository";
-import { buildMutationDigestHtml } from "@/lib/email/resend";
+import {
+  buildMutationDigestHtml,
+  buildSmartNotificationEmailHtml,
+} from "@/lib/email/resend";
+import { getPipelineRepository } from "@/lib/pipeline/repository";
 
 const MarkReadSchema = z.object({
   notificationId: z.string().uuid().optional(),
@@ -17,19 +21,48 @@ export async function GET(request: NextRequest) {
   try {
     const userId = await getCurrentUserId();
     const repo = await getMonitoringRepository();
-    const [{ notifications, unreadCount }, digestBundles] = await Promise.all([
+    const pipelineRepo = await getPipelineRepository();
+
+    const [
+      { notifications, unreadCount },
+      digestBundles,
+      preferences,
+      outboxItems,
+      dataPlatform,
+    ] = await Promise.all([
       repo.listNotifications(userId),
       repo.getUsersWithPendingDigestMutations(),
+      pipelineRepo.getNotificationPreferences(userId),
+      pipelineRepo.listDueOutboxDeliveries(["email_digest", "email_instant"], {
+        forceIncludeFuture: true,
+        userId,
+      }),
+      pipelineRepo.getDataPlatformHealthSnapshot(),
     ]);
 
     const userDigest = digestBundles.find((b) => b.userId === userId);
-    const digestPreviewHtml = userDigest
-      ? buildMutationDigestHtml({
-          recipientName: userDigest.name,
-          mutations: userDigest.mutations,
-          appUrl: request.nextUrl.origin,
-        })
-      : null;
+    let digestPreviewHtml: string | null = null;
+    if (outboxItems.length > 0) {
+      digestPreviewHtml = buildSmartNotificationEmailHtml({
+        recipientName: outboxItems[0].recipientName,
+        mode: preferences.emailCadence === "instant" ? "instant" : "digest",
+        items: outboxItems.map((item) => ({
+          kadastraleAanduiding: item.kadastraleAanduiding,
+          bagAdres: item.bagAdres,
+          eventType: item.eventType,
+          eventDate: item.eventDate,
+          previousValue: item.previousValue,
+          newValue: item.newValue,
+        })),
+        appUrl: request.nextUrl.origin,
+      });
+    } else if (userDigest) {
+      digestPreviewHtml = buildMutationDigestHtml({
+        recipientName: userDigest.name,
+        mutations: userDigest.mutations,
+        appUrl: request.nextUrl.origin,
+      });
+    }
 
     const qstash = getQStashConfig();
     const resend = getResendConfig();
@@ -37,8 +70,13 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       notifications,
       unreadCount,
-      pendingDigestCount: userDigest?.mutations.length ?? 0,
+      pendingDigestCount:
+        outboxItems.length > 0
+          ? outboxItems.length
+          : (userDigest?.mutations.length ?? 0),
       digestPreviewHtml,
+      preferences,
+      dataPlatform,
       lastRun: getLastSchedulerRun(),
       queueConfig: {
         qstashConfigured: qstash.configured,

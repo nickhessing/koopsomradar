@@ -29,10 +29,18 @@ async function handleScheduler(request: NextRequest) {
     }
   }
 
+  const triggerSource =
+    request.headers.get("x-koopsomradar-manual-test") === "1"
+      ? "manual"
+      : auth.source === "qstash"
+        ? "qstash"
+        : "cron";
+
   const summary = await runSchedulerFanOut({
     origin: request.nextUrl.origin,
     forceRecheck,
     simulateMutation,
+    triggerSource,
   });
 
   return NextResponse.json(summary, {

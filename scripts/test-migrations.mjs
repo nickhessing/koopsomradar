@@ -154,12 +154,17 @@ async function runSchemaAndBehaviorChecks(dbUrl) {
       prisma.invoice.findMany({ take: 1 }),
       prisma.parcel.findMany({ take: 1 }),
       prisma.parcelWozHistory.findMany({ take: 1 }),
+      prisma.parcelSourceState.findMany({ take: 1 }),
+      prisma.parcelEvent.findMany({ take: 1 }),
       prisma.parcelPriceHistory.findMany({ take: 1 }),
       prisma.userParcelUnlock.findMany({ take: 1 }),
       prisma.followedParcel.findMany({ take: 1 }),
       prisma.followedArea.findMany({ take: 1 }),
       prisma.creditTransaction.findMany({ take: 1 }),
       prisma.notification.findMany({ take: 1 }),
+      prisma.notificationPreference.findMany({ take: 1 }),
+      prisma.notificationDelivery.findMany({ take: 1 }),
+      prisma.pipelineRun.findMany({ take: 1 }),
     ]);
 
     console.log("[db-test] 4/4 Functionele rooktest (centroids, straat-gebied & 0008 cleanup)...");

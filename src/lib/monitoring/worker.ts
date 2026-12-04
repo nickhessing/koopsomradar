@@ -1,11 +1,25 @@
 import crypto from "crypto";
 import pLimit from "p-limit";
 import { AltumTransactionService } from "@/lib/altum/service";
-import { sendMutationDigestEmail } from "@/lib/email/resend";
+import { getPortfolioRepository } from "@/lib/data/repository";
+import { enrichParcelsDatabaseFirst } from "@/lib/parcels/enrichment";
+import { syncEnrichmentToDataPlatform } from "@/lib/pipeline/enrichment-sync";
+import { detectParcelEvents } from "@/lib/pipeline/event-detector";
+import { dispatchPendingOutboxDeliveries } from "@/lib/pipeline/notification-router";
+import {
+  computeNextRefreshAt,
+  computeSourcePayloadHash,
+} from "@/lib/pipeline/refresh-policy";
+import { getPipelineRepository } from "@/lib/pipeline/repository";
+import type {
+  DetectedParcelEvent,
+  SourceWatermarkUpsert,
+} from "@/lib/pipeline/types";
 import { enqueueDigestDispatch, enqueueMutationBatch } from "./qstash";
 import {
   getMonitoringRepository,
   saveLastSchedulerRun,
+  type BulkParcelCheckUpdate,
 } from "./repository";
 import type {
   BatchWorkerResult,
@@ -16,6 +30,7 @@ import type {
 
 export const MUTATION_BATCH_SIZE = 100;
 export const MAX_KADASTER_REQ_PER_SEC = 10;
+const DUE_WOZ_MAINTENANCE_SLICE = 15;
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -31,16 +46,22 @@ function chunkArray<T>(items: T[], size: number): T[][] {
 
 /**
  * Strikt rate-limited Worker Pool (max 10 requests/sec richting Altum AI `v2/transaction/ping` — 0 credits).
- * Vergelijkt de nieuwste transactiedatum (`date`) met de eerder bekende `latest_transactiedatum`,
- * zet `has_unread_mutation = true` zodra er daadwerkelijk een nieuwe verkoop is geregistreerd,
- * en maakt in-app meldingen aan zonder de koopsom onnodig in te kopen.
+ *
+ * Professionele datastroom:
+ * 1. Voert rate-limited pings uit voor de hele batch.
+ * 2. Schrijft `parcels` in 1 bulk `UNNEST`-query (geen 100 losse DB-transacties).
+ * 3. Werkt `parcel_source_state` watermarks + SHA-256 content-hashes in bulk bij (adaptief 12u/24u + backoff).
+ * 4. Emiteert strikt idempotente `parcel_events` (`ON CONFLICT (dedupe_key) DO NOTHING`) en
+ *    routeert notificaties + outbox deliveries o.b.v. gebruikersvoorkeuren & stille uren.
  */
 export async function processMutationBatch(params: {
   batchIndex: number;
   parcels: UncheckedParcelCandidate[];
   simulateMutation?: boolean;
+  origin?: string;
 }): Promise<BatchWorkerResult> {
-  const repo = await getMonitoringRepository();
+  const monitoringRepo = await getMonitoringRepository();
+  const pipelineRepo = await getPipelineRepository();
   const limit = pLimit(5);
   const minIntervalMs = Math.ceil(1000 / MAX_KADASTER_REQ_PER_SEC); // 100ms => max 10 req/s
   let nextSlotAt = Date.now();
@@ -54,8 +75,12 @@ export async function processMutationBatch(params: {
   };
 
   const t0 = performance.now();
-  let mutationsDetected = 0;
-  let notificationsCreated = 0;
+  const now = new Date();
+  const nowIso = now.toISOString();
+
+  const parcelUpdates: BulkParcelCheckUpdate[] = [];
+  const watermarks: SourceWatermarkUpsert[] = [];
+  const detectedEvents: DetectedParcelEvent[] = [];
   const changedParcels: BatchWorkerResult["changedParcels"] = [];
   let simulatedOne = false;
 
@@ -64,65 +89,133 @@ export async function processMutationBatch(params: {
       limit(async () => {
         await waitForRateLimitSlot();
 
-        const pingRes = await AltumTransactionService.ping({
-          kadastraleAanduiding: candidate.kadastraleAanduiding,
-          bagAdres: candidate.bagAdres,
-          postcode: candidate.postcode ?? null,
-          huisnummer: candidate.huisnummer ?? null,
-        });
+        let pingFailed = false;
+        let pingError: string | null = null;
+        let pingTxDate: string | null = null;
 
-        let newTxDate =
-          pingRes.latestTransactiedatum ??
-          candidate.previousLatestTransactiedatum ??
-          null;
+        try {
+          const pingRes = await AltumTransactionService.ping({
+            kadastraleAanduiding: candidate.kadastraleAanduiding,
+            bagAdres: candidate.bagAdres,
+            postcode: candidate.postcode ?? null,
+            huisnummer: candidate.huisnummer ?? null,
+          });
+          pingTxDate = pingRes.latestTransactiedatum;
+        } catch (err) {
+          pingFailed = true;
+          pingError = (err as Error).message;
+        }
+
         const prevTxDate =
           candidate.previousLatestTransactiedatum ??
           (candidate.previousActualiteit
             ? candidate.previousActualiteit.slice(0, 10)
             : null);
 
-        let mutationDetected = false;
-        if (prevTxDate && newTxDate && newTxDate > prevTxDate) {
-          mutationDetected = true;
-        }
+        let newTxDate = pingTxDate ?? prevTxDate ?? null;
+        let forceSimulated = false;
 
-        // Optionele simulatie-vlag voor het testen van de end-to-end mutatie- & digest-flow in mock-modus
+        // Optionele simulatie-vlag voor het testen van de end-to-end CDC & outbox-flow in mock-modus
         if (
           params.simulateMutation &&
-          !mutationDetected &&
           !simulatedOne &&
           AltumTransactionService.getMode() === "mock"
         ) {
-          simulatedOne = true;
-          newTxDate = new Date().toISOString().slice(0, 10);
-          mutationDetected = true;
+          const wouldDetectAlready = Boolean(
+            prevTxDate && newTxDate && newTxDate > prevTxDate
+          );
+          if (!wouldDetectAlready) {
+            simulatedOne = true;
+            newTxDate = new Date().toISOString().slice(0, 10);
+            forceSimulated = true;
+          }
         }
 
         const effectiveActualiteit = newTxDate
           ? `${newTxDate}T00:00:00.000Z`
-          : (candidate.previousActualiteit ?? new Date().toISOString());
+          : (candidate.previousActualiteit ?? nowIso);
 
-        const recorded = await repo.recordParcelCheckResult({
+        parcelUpdates.push({
           parcelId: candidate.parcelId,
           kadastraleAanduiding: candidate.kadastraleAanduiding,
-          bagAdres: candidate.bagAdres,
           newActualiteit: effectiveActualiteit,
           newLatestTransactiedatum: newTxDate,
-          mutationDetected,
         });
 
-        if (mutationDetected) {
-          mutationsDetected++;
-          notificationsCreated += recorded.notificationsCreated;
+        const events = detectParcelEvents(
+          {
+            parcelId: candidate.parcelId,
+            kadastraleAanduiding: candidate.kadastraleAanduiding,
+            bagAdres: candidate.bagAdres,
+            latestTransactiedatum: prevTxDate,
+          },
+          {
+            parcelId: candidate.parcelId,
+            kadastraleAanduiding: candidate.kadastraleAanduiding,
+            bagAdres: candidate.bagAdres,
+            latestTransactiedatum: newTxDate,
+          },
+          { forceTransactionEvent: forceSimulated }
+        );
+
+        const hasTxEvent = events.some(
+          (e) => e.eventType === "transaction_detected"
+        );
+        for (const ev of events) {
+          detectedEvents.push(ev);
+        }
+
+        if (hasTxEvent) {
           changedParcels.push({
             kadastraleAanduiding: candidate.kadastraleAanduiding,
             previousActualiteit: prevTxDate,
             newActualiteit: newTxDate ?? effectiveActualiteit,
           });
         }
+
+        const wmStatus = pingFailed ? "error" : "ok";
+        watermarks.push({
+          parcelId: candidate.parcelId,
+          kadastraleAanduiding: candidate.kadastraleAanduiding,
+          source: "altum_ping",
+          lastFetchedAt: nowIso,
+          changed: hasTxEvent,
+          nextRefreshAt: computeNextRefreshAt({
+            source: "altum_ping",
+            status: wmStatus,
+            now,
+            consecutiveFailures: pingFailed
+              ? (candidate.consecutiveFailures ?? 0) + 1
+              : 0,
+            followerCount: candidate.followerCount ?? 1,
+            latestTransactiedatum: newTxDate,
+          }).toISOString(),
+          contentHash: computeSourcePayloadHash("altum_ping", {
+            latestTransactiedatum: newTxDate,
+          }),
+          status: wmStatus,
+          consecutiveFailures: pingFailed
+            ? (candidate.consecutiveFailures ?? 0) + 1
+            : 0,
+          lastError: pingError,
+        });
       })
     )
   );
+
+  // Set-based bulk writes (3 queries voor 100 percelen i.p.v. 100+ losse transacties!)
+  await monitoringRepo.bulkUpdateParcelCheckResults(parcelUpdates);
+  await pipelineRepo.upsertSourceWatermarksBulk(watermarks);
+  const routed =
+    await pipelineRepo.emitEventsAndRouteNotifications(detectedEvents);
+
+  // Directe alerts (voor gebruikers met emailCadence === 'instant' buiten stille uren)
+  if (routed.instantDeliveriesEnqueued > 0) {
+    await dispatchPendingOutboxDeliveries({
+      channels: ["email_instant"],
+      origin: params.origin,
+    }).catch(() => {});
+  }
 
   const durationMs = Math.max(1, Math.round(performance.now() - t0));
   const effectiveRatePerSec =
@@ -131,8 +224,9 @@ export async function processMutationBatch(params: {
   return {
     batchIndex: params.batchIndex,
     checkedCount: params.parcels.length,
-    mutationsDetected,
-    notificationsCreated,
+    mutationsDetected: changedParcels.length,
+    notificationsCreated: routed.inAppNotificationsCreated,
+    outboxDeliveriesEnqueued: routed.outboxDeliveriesEnqueued,
     changedParcels,
     durationMs,
     effectiveRatePerSec,
@@ -140,112 +234,219 @@ export async function processMutationBatch(params: {
 }
 
 /**
- * Stap 3: Bundelt alle ongelezen mutaties per gebruiker in één overzichtelijke
- * dagelijkse verzamelmail (Digest Alert) via Resend.
+ * Stap 3: Exactly-Once Outbox Dispatcher voor verzamelmails & vertraagde directe alerts.
+ * Verstuurt uitsluitend openstaande, opeisbare `notification_deliveries` uit de outbox
+ * zodat een mutatie nooit twee dagen achter elkaar opnieuw wordt gemaild.
  */
 export async function runDailyDigestDispatch(
-  origin?: string
+  origin?: string,
+  options?: { forceIncludeFuture?: boolean }
 ): Promise<DigestDispatchSummary> {
-  const repo = await getMonitoringRepository();
-  const userBundles = await repo.getUsersWithPendingDigestMutations();
-
-  let emailsSent = 0;
-  let emailsSkippedUnconfigured = 0;
-  let sampleHtmlPreview: string | null = null;
-
-  for (const bundle of userBundles) {
-    const res = await sendMutationDigestEmail({
-      to: bundle.email,
-      recipientName: bundle.name,
-      mutations: bundle.mutations,
-      appUrl: origin,
-    });
-
-    if (!sampleHtmlPreview) {
-      sampleHtmlPreview = res.htmlPreview;
-    }
-
-    if (res.sent) {
-      emailsSent++;
-    } else if (res.reason === "resend_unconfigured") {
-      emailsSkippedUnconfigured++;
-    }
-  }
+  const res = await dispatchPendingOutboxDeliveries({
+    channels: ["email_digest", "email_instant"],
+    origin,
+    forceIncludeFuture: options?.forceIncludeFuture,
+  });
 
   return {
-    usersWithMutations: userBundles.length,
-    emailsSent,
-    emailsSkippedUnconfigured,
-    sampleHtmlPreview,
+    usersWithMutations: res.usersTargeted,
+    emailsSent: res.emailsSent,
+    emailsSkippedUnconfigured: res.emailsSkippedUnconfigured,
+    deliveriesProcessed: res.deliveriesProcessed,
+    sampleHtmlPreview: res.sampleHtmlPreview,
   };
 }
 
 /**
- * Stap 1 — Scheduler (dagelijks om 07:30):
- * 1. Selecteert unieke `parcel_id`'s uit `followed_parcels` waarvoor `last_checked_at < vandaag`.
- * 2. Groepeert in batches van 100.
- * 3. Plaatst batches op de Upstash QStash Fan-Out Queue (of verwerkt direct inline in demo/dev-modus).
+ * Kalendergestuurde WOZ-onderhoudsslice tijdens de dagelijkse scheduler:
+ * Ververst maximaal 15 gevolgde percelen waarvan `altum_woz.next_refresh_at <= NOW()`
+ * (bijv. tijdens het jaarlijkse gemeentelijke WOZ-publicatievenster in feb–mei),
+ * slaat nieuwe jaargangen op in `parcel_woz_history` en emiteert `woz_updated`-events.
+ */
+async function runDueWozMaintenanceSlice(origin?: string): Promise<number> {
+  try {
+    const pipelineRepo = await getPipelineRepository();
+    const dueWoz = await pipelineRepo.getDueParcelsForSource("altum_woz", {
+      limit: DUE_WOZ_MAINTENANCE_SLICE,
+      forceRecheck: false,
+    });
+    if (dueWoz.length === 0) return 0;
+
+    const portfolioRepo = await getPortfolioRepository();
+    const codes = dueWoz.map((d) => d.kadastraleAanduiding.trim().toUpperCase());
+    const existingSharedMap = await portfolioRepo.getSharedParcelsByCodes(codes);
+
+    const enrichedMap = await enrichParcelsDatabaseFirst(
+      dueWoz.map((d) => ({
+        kadastraleAanduiding: d.kadastraleAanduiding,
+        bagAdres: d.bagAdres,
+        postcode: d.postcode,
+        huisnummer: d.huisnummer,
+        bagVerblijfsobjectId: d.bagVerblijfsobjectId,
+      })),
+      existingSharedMap,
+      { includeTransactionPing: false, includeWoz: true }
+    );
+
+    const toPersist = Array.from(enrichedMap.values()).filter(
+      (r) => !r.fromDatabaseCache || r.wozHistory.length > 0
+    );
+    if (toPersist.length > 0) {
+      await portfolioRepo.upsertSharedParcelEnrichment(toPersist);
+      await syncEnrichmentToDataPlatform({
+        enriched: toPersist,
+        existingByCode: existingSharedMap,
+        origin,
+      });
+    }
+    return toPersist.length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Stap 1 — Scheduler (dagelijks om 07:30 CET):
+ * 1. Selecteert vervallen gevolgde percelen o.b.v. `parcel_source_state.next_refresh_at <= NOW()`
+ *    gesorteerd op volger-prioriteit (`followerCount DESC`, oudste eerst).
+ * 2. Groepeert in batches van 100 en plaatst op QStash Fan-Out (of verwerkt inline).
+ * 3. Draait een kleine kalendergestuurde WOZ-onderhoudsslice voor vervallen WOZ-watermarks.
+ * 4. Slaat elke run duurzaam op in `pipeline_runs` (overleeft serverless cold starts).
  */
 export async function runSchedulerFanOut(params: {
   origin?: string;
   forceRecheck?: boolean;
   simulateMutation?: boolean;
+  triggerSource?: string;
 }): Promise<SchedulerRunSummary> {
-  const repo = await getMonitoringRepository();
-  const candidates = await repo.getUncheckedFollowedParcels(
-    Boolean(params.forceRecheck)
-  );
-  const batches = chunkArray(candidates, MUTATION_BATCH_SIZE);
+  const pipelineRepo = await getPipelineRepository();
+  const persistedRunId = await pipelineRepo
+    .startPipelineRun({
+      pipelineName: "mutations_fanout",
+      triggerSource: params.triggerSource ?? "cron",
+    })
+    .catch(() => null);
 
-  const runId = `run_${crypto.randomBytes(5).toString("hex")}`;
+  const runId = persistedRunId ?? `run_${crypto.randomBytes(5).toString("hex")}`;
   const startedAt = new Date().toISOString();
 
-  let usedQStash = false;
-  let batchesEnqueued = 0;
-  const inlineResults: BatchWorkerResult[] = [];
+  try {
+    const dueCandidates = await pipelineRepo.getDueParcelsForSource(
+      "altum_ping",
+      {
+        limit: 1000,
+        forceRecheck: Boolean(params.forceRecheck),
+      }
+    );
 
-  for (let i = 0; i < batches.length; i++) {
-    const batch = batches[i];
-    const qstashRes = await enqueueMutationBatch({
-      batchIndex: i,
-      parcels: batch,
-      simulateMutation: i === 0 ? params.simulateMutation : false,
-      origin: params.origin,
-    });
+    const candidates: UncheckedParcelCandidate[] = dueCandidates.map((d) => ({
+      parcelId: d.parcelId,
+      kadastraleAanduiding: d.kadastraleAanduiding,
+      bagAdres: d.bagAdres,
+      postcode: d.postcode,
+      huisnummer: d.huisnummer,
+      previousLatestTransactiedatum: d.previousLatestTransactiedatum,
+      previousActualiteit: d.previousActualiteit,
+      followerCount: d.followerCount,
+      consecutiveFailures: d.consecutiveFailures,
+    }));
 
-    if (qstashRes.enqueued) {
-      usedQStash = true;
-      batchesEnqueued++;
-    } else {
-      const processed = await processMutationBatch({
+    const batches = chunkArray(candidates, MUTATION_BATCH_SIZE);
+
+    let usedQStash = false;
+    let batchesEnqueued = 0;
+    const inlineResults: BatchWorkerResult[] = [];
+
+    for (let i = 0; i < batches.length; i++) {
+      const batch = batches[i];
+      const qstashRes = await enqueueMutationBatch({
         batchIndex: i,
         parcels: batch,
         simulateMutation: i === 0 ? params.simulateMutation : false,
+        origin: params.origin,
       });
-      inlineResults.push(processed);
+
+      if (qstashRes.enqueued) {
+        usedQStash = true;
+        batchesEnqueued++;
+      } else {
+        const processed = await processMutationBatch({
+          batchIndex: i,
+          parcels: batch,
+          simulateMutation: i === 0 ? params.simulateMutation : false,
+          origin: params.origin,
+        });
+        inlineResults.push(processed);
+      }
     }
+
+    const wozRefreshedCount = await runDueWozMaintenanceSlice(params.origin);
+
+    let digestSummary: DigestDispatchSummary | null = null;
+    if (usedQStash) {
+      const delaySeconds = Math.min(300, Math.max(30, batches.length * 15));
+      await enqueueDigestDispatch({ delaySeconds, origin: params.origin });
+    } else {
+      digestSummary = await runDailyDigestDispatch(params.origin, {
+        forceIncludeFuture: Boolean(params.simulateMutation),
+      });
+    }
+
+    const totalEvents = inlineResults.reduce(
+      (sum, r) => sum + r.mutationsDetected,
+      0
+    );
+    const totalDeliveriesSent = digestSummary?.deliveriesProcessed ?? 0;
+
+    if (persistedRunId) {
+      await pipelineRepo
+        .finishPipelineRun({
+          runId: persistedRunId,
+          status: "completed",
+          itemsScanned: candidates.length,
+          itemsUpdated: candidates.length + wozRefreshedCount,
+          eventsEmitted: totalEvents,
+          deliveriesSent: totalDeliveriesSent,
+          errorCount: 0,
+          metrics: {
+            queueMode: usedQStash ? "qstash" : "inline",
+            batchesEnqueued,
+            wozRefreshedCount,
+            emailsSent: digestSummary?.emailsSent ?? 0,
+          },
+        })
+        .catch(() => {});
+    }
+
+    const summary: SchedulerRunSummary = {
+      runId,
+      startedAt,
+      queueMode: usedQStash ? "qstash" : "inline",
+      totalUniqueParcels: candidates.length,
+      batchSize: MUTATION_BATCH_SIZE,
+      batchesEnqueued,
+      batchesProcessedInline: inlineResults,
+      digestSummary,
+      wozRefreshedCount,
+    };
+
+    saveLastSchedulerRun(summary);
+    return summary;
+  } catch (err) {
+    if (persistedRunId) {
+      await pipelineRepo
+        .finishPipelineRun({
+          runId: persistedRunId,
+          status: "failed",
+          itemsScanned: 0,
+          itemsUpdated: 0,
+          eventsEmitted: 0,
+          deliveriesSent: 0,
+          errorCount: 1,
+          metrics: { error: (err as Error).message },
+        })
+        .catch(() => {});
+    }
+    throw err;
   }
-
-  let digestSummary: DigestDispatchSummary | null = null;
-  if (usedQStash) {
-    // Plan dagelijkse digest-worker ná verwerking van alle batches
-    const delaySeconds = Math.min(300, Math.max(30, batches.length * 15));
-    await enqueueDigestDispatch({ delaySeconds, origin: params.origin });
-  } else {
-    digestSummary = await runDailyDigestDispatch(params.origin);
-  }
-
-  const summary: SchedulerRunSummary = {
-    runId,
-    startedAt,
-    queueMode: usedQStash ? "qstash" : "inline",
-    totalUniqueParcels: candidates.length,
-    batchSize: MUTATION_BATCH_SIZE,
-    batchesEnqueued,
-    batchesProcessedInline: inlineResults,
-    digestSummary,
-  };
-
-  saveLastSchedulerRun(summary);
-  return summary;
 }

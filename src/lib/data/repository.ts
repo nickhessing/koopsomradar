@@ -15,6 +15,7 @@ import {
   type CachedParcelEnrichmentRecord,
   type EnrichedParcelData,
 } from "@/lib/parcels/enrichment";
+import { syncEnrichmentToDataPlatform } from "@/lib/pipeline/enrichment-sync";
 import { DEMO_USER_ID } from "@/lib/auth/session";
 import { lngLatToWebMercator, webMercatorToLngLat } from "@/lib/utils";
 import {
@@ -3149,6 +3150,10 @@ export async function enrichFollowedParcelsInBackground(
 
     if (toPersist.length > 0) {
       await repo.upsertSharedParcelEnrichment(toPersist);
+      await syncEnrichmentToDataPlatform({
+        enriched: toPersist,
+        existingByCode: existingSharedMap,
+      });
     }
   } catch {
     // Achtergrondverrijking mag nooit de hoofdactie blokkeren of laten falen
@@ -3241,6 +3246,10 @@ export async function enrichPendingPortfolioBatch(
 
   if (toPersist.length > 0) {
     await repo.upsertSharedParcelEnrichment(toPersist);
+    await syncEnrichmentToDataPlatform({
+      enriched: toPersist,
+      existingByCode: existingSharedMap,
+    });
   }
 
   let rateLimited = false;
