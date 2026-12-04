@@ -60,6 +60,7 @@ import {
   computeEuroPerM2,
   formatAreaM2,
   formatDutchDate,
+  formatEuro,
   formatEuroFromCents,
   formatEuroPerM2,
   lngLatToWebMercator,
@@ -130,6 +131,8 @@ interface HoveredInfo {
   energielabel?: string | null;
   energielabelGeldigTot?: string | null;
   bouwjaar?: number | null;
+  wozWaardeEuro?: number | null;
+  wozPeildatum?: string | null;
   unlockedKoopsomCents?: number | null;
   unlockedTransactiedatum?: string | null;
   latestTransactiedatum?: string | null;
@@ -152,6 +155,7 @@ const COLOR_METRIC_ORDER: PriceColorMetric[] = [
   "koopsom",
   "per_m2_woon",
   "per_m2_perceel",
+  "woz",
 ];
 
 function extractViewportBBox3857(map: MapLibreMap): ViewportBBox3857 {
@@ -215,7 +219,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       [number, number, number, number] | null
     >(null);
 
-    // Bereken voor elk ontgrendeld perceel de actieve waarde (koopsom, €/m² binnen of €/m² perceel)
+    // Bereken voor elk perceel de actieve waarde (koopsom, €/m² binnen, €/m² perceel of WOZ)
     const activeMetricPriceMap = React.useMemo(() => {
       if (activeColorMetric === "koopsom") {
         return unlockedPriceMap;
@@ -229,6 +233,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
         const val = computeMetricValueEuro(
           {
             koopsomCents: pt.unlockedKoopsomCents,
+            wozWaardeEuro: pt.wozWaardeEuro,
             perceelOppervlakteM2: pt.perceelOppervlakteM2,
             woonOppervlakteM2: pt.woonOppervlakteM2,
           },
@@ -244,6 +249,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
         const val = computeMetricValueEuro(
           {
             koopsomCents: entry.unlockedKoopsomCents,
+            wozWaardeEuro: entry.wozWaardeEuro,
             perceelOppervlakteM2: entry.perceelOppervlakteM2,
             woonOppervlakteM2: entry.woonOppervlakteM2,
           },
@@ -257,7 +263,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       return out;
     }, [activeColorMetric, unlockedPriceMap, overviewPoints, portfolioLookup]);
 
-    // Dynamische kleurschaal berekend uit zichtbare ontgrendelde waarden in de huidige kaart-viewport
+    // Dynamische kleurschaal berekend uit zichtbare waarden in de huidige kaart-viewport
     const dynamicPriceScale = React.useMemo(() => {
       const visibleValues: number[] = [];
       const allPortfolioValues: number[] = [];
@@ -268,6 +274,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
           const val = computeMetricValueEuro(
             {
               koopsomCents: pt.unlockedKoopsomCents,
+              wozWaardeEuro: pt.wozWaardeEuro,
               perceelOppervlakteM2: pt.perceelOppervlakteM2,
               woonOppervlakteM2: pt.woonOppervlakteM2,
             },
@@ -1040,6 +1047,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
             const mutationParcel = mutationParcelsRef.current[code];
             const portfolioEntry = portfolioLookupRef.current[code];
             const koopsomCents = Number(props.koopsomCents ?? 0);
+            const propWozEuro = Number(props.wozWaardeEuro ?? 0);
             const propPerceelM2 = Number(props.perceelOppervlakteM2 ?? 0);
             const propWoonM2 = Number(props.woonOppervlakteM2 ?? 0);
 
@@ -1056,6 +1064,12 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               energielabelGeldigTot:
                 portfolioEntry?.energielabelGeldigTot ?? null,
               bouwjaar: portfolioEntry?.bouwjaar ?? null,
+              wozWaardeEuro:
+                portfolioEntry?.wozWaardeEuro ??
+                (propWozEuro > 0 ? propWozEuro : null),
+              wozPeildatum:
+                portfolioEntry?.wozPeildatum ??
+                (String(props.wozPeildatum ?? "") || null),
               unlockedKoopsomCents:
                 portfolioEntry?.unlockedKoopsomCents ??
                 (koopsomCents > 0 ? koopsomCents : null),
@@ -1158,6 +1172,8 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
                 energielabelGeldigTot:
                   portfolioEntry?.energielabelGeldigTot ?? null,
                 bouwjaar: portfolioEntry?.bouwjaar ?? null,
+                wozWaardeEuro: portfolioEntry?.wozWaardeEuro ?? null,
+                wozPeildatum: portfolioEntry?.wozPeildatum ?? null,
                 unlockedKoopsomCents: portfolioEntry?.unlockedKoopsomCents ?? null,
                 unlockedTransactiedatum:
                   portfolioEntry?.unlockedTransactiedatum ?? null,
@@ -1718,6 +1734,21 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
                   Binnen {formatAreaM2(hoveredInfo.woonOppervlakteM2)}
                 </span>
               ) : null}
+              {hoveredInfo.wozWaardeEuro != null && hoveredInfo.wozWaardeEuro > 0 ? (
+                <span
+                  className={cn(
+                    "font-mono text-[11px] tabular-nums",
+                    activeColorMetric === "woz"
+                      ? "font-semibold text-emerald-700"
+                      : "font-medium text-blue-700/90"
+                  )}
+                >
+                  WOZ {formatEuro(hoveredInfo.wozWaardeEuro)}
+                  {hoveredInfo.wozPeildatum
+                    ? ` (${hoveredInfo.wozPeildatum.slice(0, 4)})`
+                    : ""}
+                </span>
+              ) : null}
               {hoveredInfo.unlockedKoopsomCents != null ? (
                 <span className="font-mono text-[11px] font-semibold text-emerald-700 tabular-nums">
                   {formatEuroFromCents(hoveredInfo.unlockedKoopsomCents)}
@@ -1770,7 +1801,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               }
               className="pointer-events-auto inline-flex flex-col items-start gap-1.5 rounded-xl border border-slate-200/80 bg-white/95 px-2.5 py-1.5 text-[11px] text-slate-600 shadow-[0_2px_12px_rgba(15,23,42,0.06)] backdrop-blur-md"
             >
-              {/* Rij 1: 3-weg kleurschaal-kiezer + live mediaan in beeld */}
+              {/* Rij 1: 4-weg kleurschaal-kiezer (Koopsom / €/m² binnen / €/m² perceel / WOZ) + live mediaan */}
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                 <div
                   role="radiogroup"

@@ -229,7 +229,8 @@ export function loadSavedMapPreferences(): SavedMapPreferences {
       basemapMode: parsed.basemapMode === "luchtfoto" ? "luchtfoto" : "brt",
       colorMetric:
         parsed.colorMetric === "per_m2_woon" ||
-        parsed.colorMetric === "per_m2_perceel"
+        parsed.colorMetric === "per_m2_perceel" ||
+        parsed.colorMetric === "woz"
           ? parsed.colorMetric
           : "koopsom",
     };

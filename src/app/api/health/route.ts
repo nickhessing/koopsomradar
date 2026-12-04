@@ -136,6 +136,12 @@ export async function GET(request: NextRequest) {
       },
       kadaster: {
         mode: KadasterService.getMode(),
+        activeKoopsomProvider:
+          KadasterService.getMode() === "live"
+            ? "kadaster_direct"
+            : getAltumMode() === "live"
+              ? "altum_transaction"
+              : "mock",
       },
       mollie: {
         mode: mollie.mode,

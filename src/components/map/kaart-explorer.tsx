@@ -133,6 +133,9 @@ export function KaartExplorer() {
       } else if (key === "3") {
         e.preventDefault();
         setColorMetric("per_m2_perceel");
+      } else if (key === "4") {
+        e.preventDefault();
+        setColorMetric("woz");
       } else if (e.key === "Escape") {
         if (interactionMode === "box") {
           setInteractionMode("click");
@@ -654,6 +657,8 @@ export function KaartExplorer() {
         unlockedKoopsomCents?: number | null;
         unlockedTransactiedatum?: string | null;
         latestTransactiedatum?: string | null;
+        wozWaardeEuro?: number | null;
+        wozPeildatum?: string | null;
         perceelOppervlakteM2?: number | null;
         woonOppervlakteM2?: number | null;
         hasUnreadMutation?: boolean;
@@ -670,6 +675,8 @@ export function KaartExplorer() {
         unlockedKoopsomCents: item.unlockedKoopsomCents,
         unlockedTransactiedatum: item.unlockedTransactiedatum,
         latestTransactiedatum: item.latestTransactiedatum,
+        wozWaardeEuro: item.wozWaardeEuro,
+        wozPeildatum: item.wozPeildatum,
         perceelOppervlakteM2: item.perceelOppervlakteM2,
         woonOppervlakteM2: item.woonOppervlakteM2,
         hasUnreadMutation: item.hasUnreadMutation,
@@ -693,6 +700,8 @@ export function KaartExplorer() {
           unlockedKoopsomCents: null,
           unlockedTransactiedatum: null,
           latestTransactiedatum: sel.latestTransactiedatum ?? null,
+          wozWaardeEuro: sel.wozWaardeEuro ?? null,
+          wozPeildatum: sel.wozPeildatum ?? null,
           perceelOppervlakteM2: sel.oppervlakte ?? null,
           woonOppervlakteM2: sel.woonOppervlakteM2 ?? null,
           hasUnreadMutation: false,

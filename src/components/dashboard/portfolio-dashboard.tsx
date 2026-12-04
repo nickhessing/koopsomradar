@@ -204,6 +204,9 @@ export function PortfolioDashboard() {
       } else if (key === "3") {
         e.preventDefault();
         setColorMetric("per_m2_perceel");
+      } else if (key === "4") {
+        e.preventDefault();
+        setColorMetric("woz");
       } else if (e.key === "Escape" && activeAreaCode) {
         setActiveAreaCode(null);
       }
@@ -357,6 +360,8 @@ export function PortfolioDashboard() {
         unlockedKoopsomCents: p.unlockedKoopsomCents,
         unlockedTransactiedatum: p.unlockedTransactiedatum,
         latestTransactiedatum: p.latestTransactiedatum,
+        wozWaardeEuro: p.wozWaardeEuro,
+        wozPeildatum: p.wozPeildatum,
         perceelOppervlakteM2: p.perceelOppervlakteM2,
         woonOppervlakteM2: p.woonOppervlakteM2,
         hasUnreadMutation: p.hasUnreadMutation,
@@ -1191,6 +1196,17 @@ export function PortfolioDashboard() {
                                           )}
                                         </div>
                                         {(() => {
+                                          if (
+                                            colorMetric === "woz" &&
+                                            parcel.wozWaardeEuro != null &&
+                                            parcel.wozWaardeEuro > 0
+                                          ) {
+                                            return (
+                                              <div className="font-mono text-[10px] font-medium text-blue-700/90 tabular-nums">
+                                                WOZ {formatEuro(parcel.wozWaardeEuro)}
+                                              </div>
+                                            );
+                                          }
                                           const activeArea =
                                             colorMetric === "per_m2_perceel"
                                               ? parcel.perceelOppervlakteM2

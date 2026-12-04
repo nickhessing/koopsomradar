@@ -223,12 +223,15 @@ export async function probeAltumPingLive(
   houseaddition?: string
 ): Promise<{
   mode: "live" | "mock" | "unconfigured";
+  endpoint?: string;
   httpStatus?: number;
+  v1FallbackStatus?: number;
   ok: boolean;
   output?: string | null;
   rawDate?: string | number | null;
   parsedIsoDate?: string | null;
   rejectedAsTodayEcho?: boolean;
+  hint?: string;
   error?: string;
 }> {
   const mode = getAltumMode();
@@ -239,22 +242,42 @@ export async function probeAltumPingLive(
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ALTUM_TIMEOUT_MS);
+  const bodyJson = JSON.stringify({
+    postcode: postcode.replace(/\s+/g, "").toUpperCase(),
+    housenumber,
+    ...(houseaddition ? { houseaddition } : {}),
+  });
+  const headers = {
+    "x-api-key": apiKey,
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+
   try {
-    const res = await fetch(`${ALTUM_BASE_URL}/v2/transaction/ping`, {
+    let endpoint = "/v2/transaction/ping";
+    let res = await fetch(`${ALTUM_BASE_URL}${endpoint}`, {
       method: "POST",
-      headers: {
-        "x-api-key": apiKey,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify({
-        postcode: postcode.replace(/\s+/g, "").toUpperCase(),
-        housenumber,
-        ...(houseaddition ? { houseaddition } : {}),
-      }),
+      headers,
+      body: bodyJson,
       signal: controller.signal,
       cache: "no-store",
     });
+
+    let v1FallbackStatus: number | undefined;
+    if (res.status === 403) {
+      const v1Res = await fetch(`${ALTUM_BASE_URL}/transaction/ping`, {
+        method: "POST",
+        headers,
+        body: bodyJson,
+        signal: controller.signal,
+        cache: "no-store",
+      });
+      v1FallbackStatus = v1Res.status;
+      if (v1Res.ok) {
+        endpoint = "/transaction/ping";
+        res = v1Res;
+      }
+    }
 
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     const rawDate = (data.date ?? data.Date ?? data.transaction_date ?? null) as
@@ -264,7 +287,9 @@ export async function probeAltumPingLive(
     const parsedIsoDate = parseAltumDateToIso(rawDate);
     return {
       mode,
+      endpoint,
       httpStatus: res.status,
+      ...(v1FallbackStatus != null ? { v1FallbackStatus } : {}),
       ok: res.ok,
       output:
         typeof (data.output ?? data.Output ?? data.message) === "string"
@@ -275,6 +300,11 @@ export async function probeAltumPingLive(
       rejectedAsTodayEcho: parsedIsoDate
         ? isEchoedTodayDate(parsedIsoDate)
         : false,
+      ...(res.status === 403
+        ? {
+            hint: "De Kadaster Transaction API (incl. ping) is niet actief op deze Altum API-key. Volgens Altum vereist dit een betaald Platform-abonnement met de Kadaster Transaction API ingeschakeld (niet beschikbaar in de gratis trial).",
+          }
+        : {}),
     };
   } catch (err) {
     return {
@@ -329,7 +359,7 @@ async function fetchLiveAltumPing(
   }
 
   try {
-    const res = await fetch(`${ALTUM_BASE_URL}/v2/transaction/ping`, {
+    const reqInit: RequestInit = {
       method: "POST",
       headers: {
         "x-api-key": apiKey,
@@ -339,7 +369,12 @@ async function fetchLiveAltumPing(
       body: JSON.stringify(parsedAddress),
       signal: controller.signal,
       cache: "no-store",
-    });
+    };
+
+    let res = await fetch(`${ALTUM_BASE_URL}/v2/transaction/ping`, reqInit);
+    if (res.status === 403) {
+      res = await fetch(`${ALTUM_BASE_URL}/transaction/ping`, reqInit);
+    }
 
     if (!res.ok) {
       // 404 of "niet gevonden" betekent dat er geen woningtransactie sinds 1993 bekend is
@@ -415,7 +450,7 @@ async function fetchLiveAltumTransaction(
   const timer = setTimeout(() => controller.abort(), ALTUM_TIMEOUT_MS + 2000);
 
   try {
-    const res = await fetch(`${ALTUM_BASE_URL}/v2/transaction`, {
+    const reqInit: RequestInit = {
       method: "POST",
       headers: {
         "x-api-key": apiKey,
@@ -425,7 +460,12 @@ async function fetchLiveAltumTransaction(
       body: JSON.stringify(parsedAddress),
       signal: controller.signal,
       cache: "no-store",
-    });
+    };
+
+    let res = await fetch(`${ALTUM_BASE_URL}/v2/transaction`, reqInit);
+    if (res.status === 403) {
+      res = await fetch(`${ALTUM_BASE_URL}/transaction`, reqInit);
+    }
 
     if (!res.ok) {
       throw new Error(`Altum AI transaction API fout (${res.status})`);

@@ -104,7 +104,11 @@ export const PRICE_RAMP_COLORS = [
 export const PRICE_LEGEND_GRADIENT =
   "linear-gradient(90deg, #d9f99d 0%, #86efac 25%, #22c55e 50%, #15803d 75%, #064e3b 100%)";
 
-export type PriceColorMetric = "koopsom" | "per_m2_woon" | "per_m2_perceel";
+export type PriceColorMetric =
+  | "koopsom"
+  | "per_m2_woon"
+  | "per_m2_perceel"
+  | "woz";
 
 export const PRICE_COLOR_METRIC_META: Record<
   PriceColorMetric,
@@ -124,6 +128,11 @@ export const PRICE_COLOR_METRIC_META: Record<
     label: "Per m² perceel",
     shortLabel: "€/m² perceel",
     description: "Koopsom per m² perceeloppervlakte (BRK)",
+  },
+  woz: {
+    label: "WOZ-waarde",
+    shortLabel: "WOZ",
+    description: "Officiële gemeentelijke WOZ-waarde",
   },
 };
 
@@ -173,7 +182,7 @@ export function formatCompactMetricValue(
   value: number,
   metric: PriceColorMetric
 ): string {
-  if (metric === "koopsom") {
+  if (metric === "koopsom" || metric === "woz") {
     return formatCompactEuro(value);
   }
   return `€ ${Math.round(value).toLocaleString("nl-NL")}/m²`;
@@ -182,11 +191,18 @@ export function formatCompactMetricValue(
 export function computeMetricValueEuro(
   params: {
     koopsomCents?: number | null;
+    wozWaardeEuro?: number | null;
     perceelOppervlakteM2?: number | null;
     woonOppervlakteM2?: number | null;
   },
   metric: PriceColorMetric
 ): number | null {
+  if (metric === "woz") {
+    const woz = params.wozWaardeEuro;
+    if (woz == null || !Number.isFinite(woz) || woz <= 0) return null;
+    return Math.round(woz);
+  }
+
   if (params.koopsomCents == null || params.koopsomCents <= 0) return null;
   const euros = params.koopsomCents / 100;
   if (!Number.isFinite(euros) || euros <= 0) return null;
@@ -223,7 +239,9 @@ function buildDefaultScale(metric: PriceColorMetric): DynamicPriceScale {
       ? [2_500, 7_500]
       : metric === "per_m2_perceel"
         ? [500, 3_500]
-        : [150_000, 1_250_000];
+        : metric === "woz"
+          ? [200_000, 1_100_000]
+          : [150_000, 1_250_000];
   const midEuro = Math.round((minEuro + maxEuro) / 2);
   return {
     metric,
@@ -270,11 +288,11 @@ function computeMedianAndAverage(
 
 /**
  * Berekent een dynamische, uitschieter-bestendige kleurschaal op basis van de
- * koopsommen (of €/m² binnenruimte / €/m² perceel) die zichtbaar zijn binnen
- * de huidige kaart-viewport.
+ * koopsommen, €/m² binnenruimte, €/m² perceel of WOZ-waarden die zichtbaar zijn
+ * binnen de huidige kaart-viewport.
  *
  * Voorbeeld:
- * - Koopsom: huizen tussen € 405k en € 495k -> € 400k — € 500k over alle 5 kleurstops
+ * - Koopsom / WOZ: huizen tussen € 405k en € 495k -> € 400k — € 500k over alle 5 kleurstops
  * - Per m² binnen: huizen tussen € 4.100/m² en € 5.200/m² -> € 4.000/m² — € 5.250/m²
  */
 export function computeDynamicPriceScale(
@@ -318,7 +336,7 @@ export function computeDynamicPriceScale(
     rawMax = active[active.length - 1];
   }
 
-  if (metric === "koopsom") {
+  if (metric === "koopsom" || metric === "woz") {
     // Enkele woning of vrijwel identieke prijzen -> symmetrische band (±15%, min € 25k)
     if (rawMax - rawMin < 10_000) {
       const center = (rawMin + rawMax) / 2;
@@ -403,6 +421,10 @@ export interface OverviewParcelPoint {
   unlockedTransactiedatum?: string | null;
   /** Laatste geregistreerde transactiedatum (ISO YYYY-MM-DD) via Altum ping */
   latestTransactiedatum?: string | null;
+  /** Officiële gemeentelijke WOZ-waarde in hele euro's */
+  wozWaardeEuro?: number | null;
+  /** WOZ-waardepeildatum (ISO YYYY-MM-DD) */
+  wozPeildatum?: string | null;
   /** Kadastrale perceeloppervlakte in m² (BRK) */
   perceelOppervlakteM2?: number | null;
   /** Binnenruimte / woonoppervlakte in m² (BAG verblijfsobject) */
@@ -1114,6 +1136,7 @@ export function buildOverviewGeoJson(
       const metricVal = computeMetricValueEuro(
         {
           koopsomCents: p.unlockedKoopsomCents,
+          wozWaardeEuro: p.wozWaardeEuro,
           perceelOppervlakteM2: p.perceelOppervlakteM2,
           woonOppervlakteM2: p.woonOppervlakteM2,
         },
@@ -1142,6 +1165,8 @@ export function buildOverviewGeoJson(
               ? formatCompactEuro(koopsomEuro)
               : "",
           koopsomCents: p.unlockedKoopsomCents ?? 0,
+          wozWaardeEuro: p.wozWaardeEuro ?? 0,
+          wozPeildatum: p.wozPeildatum ?? "",
           perceelOppervlakteM2: p.perceelOppervlakteM2 ?? 0,
           woonOppervlakteM2: p.woonOppervlakteM2 ?? 0,
           transactiedatum: p.unlockedTransactiedatum ?? "",
