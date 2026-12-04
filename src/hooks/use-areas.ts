@@ -10,6 +10,15 @@ import type {
   SearchLevelFilter,
   UnifiedSearchResult,
 } from "@/lib/areas/types";
+import type {
+  BulkUnlockResponse,
+  PortfolioParcelItem,
+  UserAccountSummary,
+} from "@/lib/data/types";
+import {
+  PORTFOLIO_QUERY_KEYS,
+  syncPortfolioCacheAfterBundleUnlock,
+} from "@/hooks/use-portfolio";
 
 export const AREA_QUERY_KEYS = {
   followed: ["followed-areas"] as const,
@@ -23,7 +32,30 @@ export const AREA_QUERY_KEYS = {
     q: string,
     limit: number
   ) => ["area-parcels", level, code, q, limit] as const,
+  bundle: (level: AreaLevel | null, code: string | null) =>
+    ["area-bundle-quote", level, code] as const,
 };
+
+export interface AreaBundleQuoteResponse {
+  level: "postcode6" | "straat";
+  code: string;
+  totalParcelsInArea: number;
+  withTransactionCount: number;
+  noTransactionCount: number;
+  alreadyUnlockedCount: number;
+  eligibleCount: number;
+  bundleCredits: number;
+  regularCredits: number;
+  savingsCredits: number;
+  tierLabel: string;
+  isCapped: boolean;
+}
+
+export interface AreaBundleUnlockResponse extends BulkUnlockResponse {
+  savingsCredits: number;
+  portfolioParcels?: PortfolioParcelItem[];
+  account?: UserAccountSummary;
+}
 
 export async function fetchAreaSearch(
   query: string,
@@ -311,6 +343,86 @@ export function useUnfollowAreaMutation() {
       const next = { areas: data.areas };
       queryClient.setQueryData(AREA_QUERY_KEYS.followed, next);
       writeAreasSnapshot(next);
+    },
+  });
+}
+
+/**
+ * 0-credit offerte voor een complete Postcode 6 of Straat koopsom-bundel (Optie A).
+ */
+export function useAreaBundleQuoteQuery(
+  level: AreaLevel | null,
+  code: string | null
+) {
+  const isBundleLevel = level === "postcode6" || level === "straat";
+  return useQuery<AreaBundleQuoteResponse>({
+    queryKey: AREA_QUERY_KEYS.bundle(level, code),
+    queryFn: async ({ signal }) => {
+      const params = new URLSearchParams({
+        level: level!,
+        code: code!,
+      });
+      const res = await fetch(`/api/areas/bundle?${params.toString()}`, {
+        signal,
+        cache: "no-store",
+      });
+      const data = (await res.json().catch(() => ({}))) as AreaBundleQuoteResponse & {
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error ?? "Kon bundelofferte niet ophalen");
+      }
+      return data;
+    },
+    enabled: Boolean(isBundleLevel && code),
+    staleTime: 60_000,
+  });
+}
+
+/**
+ * 1-klik ontgrendeling van alle verkochte panden in een Postcode 6 of Straat
+ * tegen het Optie A bundeltarief (15 cr voor 15–25 panden), inclusief direct
+ * bijwerken van de portefeuille-cache zodat de hele straat direct groen inkleurt.
+ */
+export function useUnlockAreaBundleMutation() {
+  const queryClient = useQueryClient();
+
+  return useMutation<
+    AreaBundleUnlockResponse,
+    Error,
+    { level: "postcode6" | "straat"; code: string; name?: string; autoFollow?: boolean }
+  >({
+    mutationFn: async (input) => {
+      const res = await fetch("/api/areas/bundle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      const data = (await res.json().catch(() => ({}))) as AreaBundleUnlockResponse & {
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error ?? "Bundel ontgrendelen mislukt");
+      }
+      return data;
+    },
+    onSuccess: (data, vars) => {
+      if (data.portfolioParcels && data.account) {
+        syncPortfolioCacheAfterBundleUnlock(queryClient, {
+          parcels: data.portfolioParcels,
+          account: data.account,
+        });
+      } else {
+        void queryClient.invalidateQueries({
+          queryKey: PORTFOLIO_QUERY_KEYS.portfolio,
+        });
+        void queryClient.invalidateQueries({
+          queryKey: PORTFOLIO_QUERY_KEYS.account,
+        });
+      }
+      void queryClient.invalidateQueries({
+        queryKey: AREA_QUERY_KEYS.bundle(vars.level, vars.code),
+      });
     },
   });
 }

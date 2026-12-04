@@ -49,6 +49,7 @@ const FILTER_TABS: Array<{ id: SearchLevelFilter; label: string }> = [
   { id: "buurt", label: "Buurt" },
   { id: "postcode4", label: "PC4" },
   { id: "postcode6", label: "PC6" },
+  { id: "straat", label: "Straat" },
   { id: "adres", label: "Adres" },
 ];
 
@@ -58,6 +59,7 @@ const GROUP_LABELS: Record<UnifiedSearchResult["level"], string> = {
   buurt: "Buurten",
   postcode4: "Postcode 4",
   postcode6: "Postcode 6",
+  straat: "Straten",
   weg: "Straten",
   adres: "Adressen",
   perceel: "Percelen",
@@ -69,6 +71,7 @@ const LEVEL_ORDER: Record<UnifiedSearchResult["level"], number> = {
   buurt: 3,
   postcode4: 4,
   postcode6: 5,
+  straat: 6,
   weg: 6,
   adres: 7,
   perceel: 8,
@@ -105,7 +108,7 @@ const QUICK_EXAMPLES: UnifiedSearchResult[] = [
     level: "postcode6",
     code: "1012JS",
     title: "1012JS",
-    subtitle: "Postcode 6 · Dam, Amsterdam",
+    subtitle: "Postcode 6 · Dam, Amsterdam · bundel mogelijk",
   },
 ];
 
@@ -131,6 +134,7 @@ function LevelIcon({
       return <Grid2x2 className={base} strokeWidth={1.75} />;
     case "postcode6":
       return <Hash className={base} strokeWidth={1.75} />;
+    case "straat":
     case "weg":
       return <Navigation className={base} strokeWidth={1.75} />;
     case "perceel":

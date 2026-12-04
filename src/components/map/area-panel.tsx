@@ -75,7 +75,8 @@ export function AreaPanel({
   const hasSubAreas =
     area.level === "gemeente" ||
     area.level === "wijk" ||
-    area.level === "postcode4";
+    area.level === "postcode4" ||
+    area.level === "straat";
 
   const [tabState, setTabState] = React.useState<{
     areaCode: string;
@@ -182,7 +183,9 @@ export function AreaPanel({
                 <strong className="font-mono font-medium text-slate-800">
                   {area.stats.woningvoorraad.toLocaleString("nl-NL")}
                 </strong>{" "}
-                {area.level === "postcode6" ? "adressen" : "woningen"}
+                {area.level === "postcode6" || area.level === "straat"
+                  ? "adressen"
+                  : "woningen"}
               </span>
             )}
             {area.stats.aantalInwoners != null && (

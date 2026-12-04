@@ -275,6 +275,20 @@ export function hydratePortfolioCacheFromSnapshot(
   }
 }
 
+export function syncPortfolioCacheAfterBundleUnlock(
+  queryClient: QueryClient,
+  payload: PortfolioPayload
+): void {
+  portfolioMutationEpoch++;
+  if (payload.account.storageMode === "demo") {
+    recordDemoFollow(payload.parcels.filter((p) => p.isFollowed));
+  }
+  const reconciled = reconcileDemoPortfolio(payload);
+  queryClient.setQueryData(PORTFOLIO_QUERY_KEYS.portfolio, reconciled);
+  queryClient.setQueryData(PORTFOLIO_QUERY_KEYS.account, reconciled.account);
+  writePortfolioSnapshot(reconciled);
+}
+
 export function prefetchPortfolioData(queryClient: QueryClient): void {
   void queryClient.prefetchQuery({
     queryKey: PORTFOLIO_QUERY_KEYS.portfolio,

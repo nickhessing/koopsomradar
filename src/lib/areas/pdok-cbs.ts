@@ -24,6 +24,8 @@ const PDOK_FREE_URL =
   "https://api.pdok.nl/bzk/locatieserver/search/v3_1/free";
 const PDOK_SUGGEST_URL =
   "https://api.pdok.nl/bzk/locatieserver/search/v3_1/suggest";
+const PDOK_LOOKUP_URL =
+  "https://api.pdok.nl/bzk/locatieserver/search/v3_1/lookup";
 
 const CBS_PC4_LATEST_YEAR = 2024;
 
@@ -246,7 +248,7 @@ export async function searchAreaHierarchy(
     (isPc4Exact || isPc6Like || levelFilter === "postcode6") &&
     (levelFilter === "all" || levelFilter === "postcode6");
   const shouldSearchPdokAdres =
-    levelFilter === "all" || levelFilter === "adres";
+    levelFilter === "all" || levelFilter === "adres" || levelFilter === "straat";
 
   const tasks: Promise<UnifiedSearchResult[]>[] = [];
 
@@ -473,11 +475,17 @@ export async function searchAreaHierarchy(
   if (shouldSearchPdokAdres) {
     tasks.push(
       (async () => {
+        const fq =
+          levelFilter === "straat"
+            ? "type:weg"
+            : levelFilter === "adres"
+              ? "type:(adres OR perceel)"
+              : "type:(adres OR perceel OR weg)";
         const params = new URLSearchParams({
           q: query,
-          rows: levelFilter === "adres" ? "8" : "5",
-          fq: "type:(adres OR perceel OR weg)",
-          bq: "type:adres^2.0 type:perceel^1.8 type:weg^1.0",
+          rows: levelFilter === "adres" || levelFilter === "straat" ? "8" : "6",
+          fq,
+          bq: "type:adres^2.0 type:weg^1.8 type:perceel^1.6",
         });
         const data = await fetchJsonSafe<{
           response?: {
@@ -489,24 +497,31 @@ export async function searchAreaHierarchy(
           };
         }>(`${PDOK_SUGGEST_URL}?${params.toString()}`, signal, 300);
 
-        return (data?.response?.docs ?? []).map((doc) => ({
-          id: `pdok:${doc.id}`,
-          kind: "pdok" as const,
-          level: (doc.type === "perceel"
-            ? "perceel"
-            : doc.type === "weg"
-              ? "weg"
-              : "adres") as "adres" | "perceel" | "weg",
-          code: doc.id,
-          title: doc.weergavenaam,
-          subtitle:
-            doc.type === "perceel"
-              ? "Kadastraal perceel"
-              : doc.type === "weg"
-                ? "Straat"
-                : "BAG-adres",
-          pdokId: doc.id,
-        }));
+        return (data?.response?.docs ?? []).map((doc) => {
+          if (doc.type === "weg") {
+            const streetCode = `STR-${doc.id}`;
+            return {
+              id: `area:straat:${streetCode}`,
+              kind: "area" as const,
+              level: "straat" as const,
+              code: streetCode,
+              title: doc.weergavenaam,
+              subtitle: "Straat · Koopsom-bundel mogelijk",
+            };
+          }
+          return {
+            id: `pdok:${doc.id}`,
+            kind: "pdok" as const,
+            level: (doc.type === "perceel" ? "perceel" : "adres") as
+              | "adres"
+              | "perceel",
+            code: doc.id,
+            title: doc.weergavenaam,
+            subtitle:
+              doc.type === "perceel" ? "Kadastraal perceel" : "BAG-adres",
+            pdokId: doc.id,
+          };
+        });
       })()
     );
   }
@@ -793,6 +808,128 @@ export async function lookupAreaDetails(
     };
   }
 
+  if (level === "straat") {
+    const rawWegId = rawCode.trim().replace(/^STR-/i, "").toLowerCase();
+    const lookupRes = await fetchJsonSafe<{
+      response?: {
+        docs?: Array<{
+          id?: string;
+          straatnaam?: string;
+          woonplaatsnaam?: string;
+          gemeentenaam?: string;
+          gemeentecode?: string;
+          centroide_ll?: string;
+        }>;
+      };
+    }>(
+      `${PDOK_LOOKUP_URL}?${new URLSearchParams({ id: rawWegId }).toString()}`,
+      signal,
+      3600
+    );
+
+    const wegDoc = lookupRes?.response?.docs?.[0];
+    const straatnaam = wegDoc?.straatnaam;
+    const woonplaatsnaam = wegDoc?.woonplaatsnaam;
+    if (!straatnaam) return null;
+
+    const safeStreet = straatnaam.replace(/"/g, "");
+    const safeCity = (woonplaatsnaam ?? "").replace(/"/g, "");
+    const addrParams = new URLSearchParams({
+      q: "*:*",
+      rows: "100",
+      fl: "weergavenaam,gekoppeld_perceel,centroide_ll,postcode,huis_nlt,huisnummer,adresseerbaarobject_id",
+    });
+    addrParams.append("fq", "type:adres");
+    addrParams.append("fq", `straatnaam:"${safeStreet}"`);
+    if (safeCity) {
+      addrParams.append("fq", `woonplaatsnaam:"${safeCity}"`);
+    }
+
+    const addrRes = await fetchJsonSafe<{
+      response?: {
+        numFound?: number;
+        docs?: Array<{
+          weergavenaam?: string;
+          gekoppeld_perceel?: string[];
+          centroide_ll?: string;
+          postcode?: string;
+          huis_nlt?: string;
+          huisnummer?: number;
+          adresseerbaarobject_id?: string;
+        }>;
+      };
+    }>(`${PDOK_FREE_URL}?${addrParams.toString()}`, signal, 3600);
+
+    const addrDocs = addrRes?.response?.docs ?? [];
+    const points: [number, number][] = [];
+    const linkedByParcelCode = new Map<string, AreaLinkedParcel>();
+
+    for (const doc of addrDocs) {
+      const pt = parseWktPoint(doc.centroide_ll);
+      if (pt) points.push(pt);
+      for (const rawParcelCode of doc.gekoppeld_perceel ?? []) {
+        const pCode = rawParcelCode.trim();
+        if (!pCode || linkedByParcelCode.has(pCode) || !pt) continue;
+        linkedByParcelCode.set(pCode, {
+          kadastraleAanduiding: pCode,
+          bagAdres: doc.weergavenaam ?? straatnaam,
+          postcode: doc.postcode,
+          huisnummer:
+            doc.huis_nlt ??
+            (doc.huisnummer ? String(doc.huisnummer) : undefined),
+          adresseerbaarobjectId: doc.adresseerbaarobject_id,
+          centroidLngLat: pt,
+        });
+      }
+    }
+
+    const fallbackPt = parseWktPoint(wegDoc?.centroide_ll);
+    if (points.length === 0 && fallbackPt) {
+      points.push(fallbackPt);
+    }
+
+    const polyInfo = buildPolygonFromPoints(points);
+    if (!polyInfo) return null;
+
+    const gemeenteName = wegDoc?.gemeentenaam ?? woonplaatsnaam ?? null;
+    const rawGemCode = wegDoc?.gemeentecode;
+    const gemeenteCode = rawGemCode
+      ? rawGemCode.startsWith("GM")
+        ? rawGemCode
+        : `GM${rawGemCode}`
+      : null;
+
+    const areaCode = `STR-${rawWegId}`;
+    const breadcrumbs: AreaBreadcrumb[] = [];
+    if (gemeenteCode && gemeenteName) {
+      breadcrumbs.push({
+        level: "gemeente",
+        code: gemeenteCode,
+        name: gemeenteName,
+      });
+    }
+    breadcrumbs.push({ level: "straat", code: areaCode, name: straatnaam });
+
+    return {
+      areaCode,
+      level: "straat",
+      name: straatnaam,
+      subtitle: woonplaatsnaam ?? gemeenteName ?? "Straat",
+      parentCode: gemeenteCode,
+      parentName: gemeenteName,
+      gemeenteCode,
+      gemeenteName,
+      breadcrumbs,
+      centroidLngLat: polyInfo.centroid,
+      bbox: polyInfo.bbox,
+      geometry: polyInfo.geometry,
+      stats: {
+        woningvoorraad: addrRes?.response?.numFound ?? addrDocs.length,
+      },
+      linkedParcels: Array.from(linkedByParcelCode.values()),
+    };
+  }
+
   // Postcode 6 (via PDOK Locatieserver BAG adressen + gekoppelde percelen)
   const pc6 = code.replace(/^PC6-/, "");
   const pc4Digits = pc6.slice(0, 4);
@@ -1029,6 +1166,63 @@ export async function fetchAreaChildren(
     return out.sort((a, b) => a.name.localeCompare(b.name, "nl"));
   }
 
+  if (level === "straat") {
+    const rawWegId = rawCode.trim().replace(/^STR-/i, "").toLowerCase();
+    const lookupRes = await fetchJsonSafe<{
+      response?: {
+        docs?: Array<{
+          straatnaam?: string;
+          woonplaatsnaam?: string;
+        }>;
+      };
+    }>(
+      `${PDOK_LOOKUP_URL}?${new URLSearchParams({ id: rawWegId }).toString()}`,
+      signal,
+      3600
+    );
+    const wegDoc = lookupRes?.response?.docs?.[0];
+    if (!wegDoc?.straatnaam) return [];
+
+    const params = new URLSearchParams({
+      q: "*:*",
+      rows: "60",
+      fl: "postcode,straatnaam,woonplaatsnaam",
+    });
+    params.append("fq", "type:postcode");
+    params.append("fq", `straatnaam:"${wegDoc.straatnaam.replace(/"/g, "")}"`);
+    if (wegDoc.woonplaatsnaam) {
+      params.append(
+        "fq",
+        `woonplaatsnaam:"${wegDoc.woonplaatsnaam.replace(/"/g, "")}"`
+      );
+    }
+
+    const data = await fetchJsonSafe<{
+      response?: {
+        docs?: Array<{
+          postcode?: string;
+          straatnaam?: string;
+          woonplaatsnaam?: string;
+        }>;
+      };
+    }>(`${PDOK_FREE_URL}?${params.toString()}`, signal, 3600);
+
+    const seen = new Set<string>();
+    const out: AreaChildItem[] = [];
+    for (const doc of data?.response?.docs ?? []) {
+      const pc6 = (doc.postcode ?? "").toUpperCase();
+      if (!pc6 || seen.has(pc6)) continue;
+      seen.add(pc6);
+      out.push({
+        areaCode: `PC6-${pc6}`,
+        level: "postcode6",
+        name: pc6,
+        subtitle: doc.straatnaam ?? doc.woonplaatsnaam ?? undefined,
+      });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name, "nl"));
+  }
+
   if (level === "postcode6") {
     const pc6 = code.replace(/^PC6-/, "");
     const params = new URLSearchParams({
@@ -1065,7 +1259,7 @@ export async function fetchAreaChildren(
 }
 
 // =============================================================================
-// 4. Percelen ophalen binnen een willekeurig gebied (Stad, Wijk, Buurt, PC4, PC6)
+// 4. Percelen ophalen binnen een willekeurig gebied (Stad, Wijk, Buurt, PC4, PC6, Straat)
 // =============================================================================
 
 export async function fetchAreaParcels(options: {
@@ -1081,25 +1275,50 @@ export async function fetchAreaParcels(options: {
   hasMore: boolean;
 }> {
   const { level, query, start = 0, limit = 40, signal } = options;
-  const code = options.code.trim().toUpperCase();
+  const rawCode = options.code.trim();
+  const code = rawCode.toUpperCase();
 
-  let areaFq = "";
+  const extraFqs: string[] = [];
   if (level === "gemeente") {
     const gemNum = code.replace(/^GM/, "");
-    areaFq = `gemeentecode:${gemNum}`;
+    extraFqs.push(`gemeentecode:${gemNum}`);
   } else if (level === "wijk") {
-    areaFq = `wijkcode:${code}`;
+    extraFqs.push(`wijkcode:${code}`);
   } else if (level === "buurt") {
-    areaFq = `buurtcode:${code}`;
+    extraFqs.push(`buurtcode:${code}`);
   } else if (level === "postcode4") {
     const pc4 = code.replace(/^PC4-/, "");
-    areaFq = `postcode:${pc4}*`;
+    extraFqs.push(`postcode:${pc4}*`);
   } else if (level === "postcode6") {
     const pc6 = code.replace(/^PC6-/, "");
-    areaFq = `postcode:${pc6}`;
+    extraFqs.push(`postcode:${pc6}`);
+  } else if (level === "straat") {
+    const rawWegId = rawCode.replace(/^STR-/i, "").toLowerCase();
+    const lookupRes = await fetchJsonSafe<{
+      response?: {
+        docs?: Array<{
+          straatnaam?: string;
+          woonplaatsnaam?: string;
+        }>;
+      };
+    }>(
+      `${PDOK_LOOKUP_URL}?${new URLSearchParams({ id: rawWegId }).toString()}`,
+      signal,
+      3600
+    );
+    const wegDoc = lookupRes?.response?.docs?.[0];
+    if (!wegDoc?.straatnaam) {
+      return { parcels: [], totalFound: 0, hasMore: false };
+    }
+    extraFqs.push(`straatnaam:"${wegDoc.straatnaam.replace(/"/g, "")}"`);
+    if (wegDoc.woonplaatsnaam) {
+      extraFqs.push(
+        `woonplaatsnaam:"${wegDoc.woonplaatsnaam.replace(/"/g, "")}"`
+      );
+    }
   }
 
-  if (!areaFq) {
+  if (extraFqs.length === 0) {
     return { parcels: [], totalFound: 0, hasMore: false };
   }
 
@@ -1112,7 +1331,9 @@ export async function fetchAreaParcels(options: {
     fl: "weergavenaam,gekoppeld_perceel,centroide_ll,postcode,huis_nlt,huisnummer,adresseerbaarobject_id",
   });
   params.append("fq", "type:adres");
-  params.append("fq", areaFq);
+  for (const fq of extraFqs) {
+    params.append("fq", fq);
+  }
 
   const data = await fetchJsonSafe<{
     response?: {

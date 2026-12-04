@@ -9,6 +9,7 @@ const ALLOWED_LEVELS = new Set<SearchLevelFilter>([
   "buurt",
   "postcode4",
   "postcode6",
+  "straat",
   "adres",
 ]);
 

@@ -1,11 +1,14 @@
 -- =============================================================================
--- KoopsomRadar — Initial PostGIS & SaaS Schema (Fase 1)
--- Target: Supabase PostgreSQL 16 + PostGIS (eu-central-1) / Local Docker PostGIS
--- Uniform Spatial Projection: EPSG:3857 (Web Mercator)
+-- KoopsomRadar — Initial PostgreSQL & SaaS Schema (Fase 1)
+-- Target: PostgreSQL 14+ (Prisma Postgres / Supabase / Neon / Docker)
+-- Uniform Spatial Projection: EPSG:3857 (Web Mercator) via centroid_x / centroid_y
 -- =============================================================================
 
-CREATE EXTENSION IF NOT EXISTS postgis;
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+DO $$ BEGIN
+  CREATE EXTENSION IF NOT EXISTS pgcrypto;
+EXCEPTION
+  WHEN OTHERS THEN NULL;
+END $$;
 
 -- -----------------------------------------------------------------------------
 -- Enums
@@ -80,7 +83,7 @@ CREATE TABLE IF NOT EXISTS invoices (
 CREATE INDEX IF NOT EXISTS idx_invoices_user_id ON invoices(user_id);
 
 -- -----------------------------------------------------------------------------
--- 4. parcels (Lichtgewicht spatial opslag: enkel Point in EPSG:3857 + GiST)
+-- 4. parcels (Lichtgewicht spatial opslag: EPSG:3857 centroid_x/centroid_y + B-Tree)
 --    Geen zware polygonen (PDOK BRK Vector Tiles renderen geometrie client-side)
 --    Geen eigenaarsnamen of persoonsgegevens (AVG & Kadaster Voorwaarden)
 -- -----------------------------------------------------------------------------
@@ -90,15 +93,16 @@ CREATE TABLE IF NOT EXISTS parcels (
   bag_adres                   TEXT,
   postcode                    TEXT,
   huisnummer                  TEXT,
-  centroid                    geometry(Point, 3857) NOT NULL,
+  centroid_x                  DOUBLE PRECISION NOT NULL DEFAULT 544764.2,
+  centroid_y                  DOUBLE PRECISION NOT NULL DEFAULT 6867782.4,
   latest_koopsom              BIGINT,
   latest_transactiedatum      DATE,
   actualiteit_rechtensituatie TIMESTAMPTZ,
   last_checked_at             TIMESTAMPTZ
 );
 
-CREATE INDEX IF NOT EXISTS idx_parcels_centroid_gist
-  ON parcels USING GIST (centroid);
+CREATE INDEX IF NOT EXISTS idx_parcels_centroid_xy
+  ON parcels (centroid_x, centroid_y);
 
 CREATE INDEX IF NOT EXISTS idx_parcels_last_checked_at
   ON parcels (last_checked_at);

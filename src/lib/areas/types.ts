@@ -3,7 +3,8 @@ export type AreaLevel =
   | "wijk"
   | "buurt"
   | "postcode4"
-  | "postcode6";
+  | "postcode6"
+  | "straat";
 
 export type SearchLevelFilter = "all" | AreaLevel | "adres";
 
@@ -51,6 +52,13 @@ export const AREA_LEVEL_META: Record<
     pluralLabel: "Postcode 6",
     childLabel: "Adressen",
     order: 5,
+  },
+  straat: {
+    label: "Straat",
+    shortLabel: "Straat",
+    pluralLabel: "Straten",
+    childLabel: "Postcode 6",
+    order: 6,
   },
 };
 

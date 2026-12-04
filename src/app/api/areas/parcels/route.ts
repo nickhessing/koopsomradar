@@ -9,6 +9,7 @@ const ALLOWED_LEVELS = new Set<AreaLevel>([
   "buurt",
   "postcode4",
   "postcode6",
+  "straat",
 ]);
 
 export async function GET(request: NextRequest) {

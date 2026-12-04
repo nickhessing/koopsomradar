@@ -10,7 +10,7 @@ import type { GeoJsonPolygonGeometry } from "@/lib/areas/types";
 
 const followAreaSchema = z.object({
   areaCode: z.string().min(2).max(64),
-  level: z.enum(["gemeente", "wijk", "buurt", "postcode4", "postcode6"]),
+  level: z.enum(["gemeente", "wijk", "buurt", "postcode4", "postcode6", "straat"]),
   name: z.string().min(1).max(200),
   subtitle: z.string().max(240).default(""),
   parentCode: z.string().nullable().optional(),

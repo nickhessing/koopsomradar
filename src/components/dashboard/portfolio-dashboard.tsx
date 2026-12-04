@@ -116,6 +116,8 @@ function AreaLevelIcon({ level }: { level: AreaLevel }) {
       return <Grid2x2 className={cls} strokeWidth={1.75} />;
     case "postcode6":
       return <Hash className={cls} strokeWidth={1.75} />;
+    case "straat":
+      return <MapIcon className={cls} strokeWidth={1.75} />;
   }
 }
 

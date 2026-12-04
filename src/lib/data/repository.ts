@@ -34,6 +34,17 @@ export class AppError extends Error {
   }
 }
 
+export interface BulkUnlockOptions {
+  /** Optionele bundelprijs (bijv. 15 credits voor 15–25 panden in een PC6/straat) */
+  overrideCreditsTotal?: number;
+  /** Herberekeningsfunctie voor eerlijke terugboeking bij gedeeltelijk falen */
+  computeCreditsForCount?: (succeededCount: number) => number;
+  /** Omschrijving in credit_transactions */
+  transactionDescription?: string;
+  /** Automatisch volgen van alle ontgrendelde percelen in Mijn Omgeving */
+  autoFollow?: boolean;
+}
+
 export interface PortfolioRepository {
   getAccountSummary(userId: string): Promise<UserAccountSummary>;
   getSharedParcelsByCodes(
@@ -65,7 +76,8 @@ export interface PortfolioRepository {
   ): Promise<PortfolioParcelItem[]>;
   unlockParcelsBulk(
     userId: string,
-    items: BulkUnlockParcelInput[]
+    items: BulkUnlockParcelInput[],
+    options?: BulkUnlockOptions
   ): Promise<BulkUnlockResponse>;
 }
 
@@ -327,7 +339,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
             enriched_at,
             latest_transactiedatum,
             last_checked_at,
-            centroid
+            centroid_x,
+            centroid_y
           )
           VALUES (
             ${item.kadastraleAanduiding},
@@ -346,7 +359,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
             ${item.enrichedAt}::timestamptz,
             ${item.latestTransactiedatum}::date,
             ${item.lastCheckedAt}::timestamptz,
-            ST_SetSRID(ST_MakePoint(${pt.x}, ${pt.y}), 3857)
+            ${pt.x},
+            ${pt.y}
           )
           ON CONFLICT (kadastrale_aanduiding) DO UPDATE SET
             bag_adres = COALESCE(EXCLUDED.bag_adres, parcels.bag_adres),
@@ -470,7 +484,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
             enriched_at,
             latest_transactiedatum,
             last_checked_at,
-            centroid
+            centroid_x,
+            centroid_y
           )
           VALUES (
             ${item.kadastraleAanduiding},
@@ -489,7 +504,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
             ${enrichedAt}::timestamptz,
             ${item.latestTransactiedatum ?? cached?.latestTransactiedatum ?? null}::date,
             ${lastCheckedAt}::timestamptz,
-            ST_SetSRID(ST_MakePoint(${x}, ${y}), 3857)
+            ${x},
+            ${y}
           )
           ON CONFLICT (kadastrale_aanduiding) DO UPDATE SET
             bag_adres = COALESCE(EXCLUDED.bag_adres, parcels.bag_adres),
@@ -576,8 +592,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.energielabel_geldig_tot,
         p.omschrijving,
         p.enriched_at,
-        ST_X(p.centroid) AS cx_3857,
-        ST_Y(p.centroid) AS cy_3857,
+        p.centroid_x AS cx_3857,
+        p.centroid_y AS cy_3857,
         unlocked.koopsom AS unlocked_koopsom,
         unlocked.transactiedatum AS unlocked_transactiedatum,
         unlocked.rechtensituatie_datum AS unlocked_rechtensituatie_datum,
@@ -598,10 +614,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
         LIMIT 1
       ) unlocked ON true
       WHERE fp.user_id = ${userId}::uuid
-        AND ST_Intersects(
-          p.centroid,
-          ST_MakeEnvelope(${bbox.minX}, ${bbox.minY}, ${bbox.maxX}, ${bbox.maxY}, 3857)
-        )
+        AND p.centroid_x BETWEEN ${bbox.minX} AND ${bbox.maxX}
+        AND p.centroid_y BETWEEN ${bbox.minY} AND ${bbox.maxY}
       ORDER BY fp.has_unread_mutation DESC, fp.created_at DESC
     `;
 
@@ -627,8 +641,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.energielabel_geldig_tot,
         p.omschrijving,
         p.enriched_at,
-        ST_X(p.centroid) AS cx_3857,
-        ST_Y(p.centroid) AS cy_3857,
+        p.centroid_x AS cx_3857,
+        p.centroid_y AS cy_3857,
         unlocked.koopsom AS unlocked_koopsom,
         unlocked.transactiedatum AS unlocked_transactiedatum,
         unlocked.rechtensituatie_datum AS unlocked_rechtensituatie_datum,
@@ -679,8 +693,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.energielabel_geldig_tot,
         p.omschrijving,
         p.enriched_at,
-        ST_X(p.centroid) AS cx_3857,
-        ST_Y(p.centroid) AS cy_3857,
+        p.centroid_x AS cx_3857,
+        p.centroid_y AS cy_3857,
         unlocked.koopsom AS unlocked_koopsom,
         unlocked.transactiedatum AS unlocked_transactiedatum,
         unlocked.rechtensituatie_datum AS unlocked_rechtensituatie_datum,
@@ -715,7 +729,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
    */
   async unlockParcelsBulk(
     userId: string,
-    items: BulkUnlockParcelInput[]
+    items: BulkUnlockParcelInput[],
+    options?: BulkUnlockOptions
   ): Promise<BulkUnlockResponse> {
     await this.ensureUserExists(userId);
 
@@ -774,7 +789,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
             energielabel_geldig_tot,
             omschrijving,
             enriched_at,
-            centroid
+            centroid_x,
+            centroid_y
           )
           VALUES (
             ${item.kadastraleAanduiding},
@@ -791,7 +807,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
             ${enriched?.energielabelGeldigTot ?? null}::date,
             ${enriched?.omschrijving ?? null},
             ${enriched?.enrichedAt ?? null}::timestamptz,
-            ST_SetSRID(ST_MakePoint(${pt.x}, ${pt.y}), 3857)
+            ${pt.x},
+            ${pt.y}
           )
           ON CONFLICT (kadastrale_aanduiding) DO UPDATE SET
             bag_adres = COALESCE(EXCLUDED.bag_adres, parcels.bag_adres),
@@ -901,7 +918,15 @@ class PrismaPostGisRepository implements PortfolioRepository {
       }
     }
 
-    const creditsNeeded = needCreditRows.length;
+    const rawNeededCount = needCreditRows.length;
+    const creditsNeeded =
+      rawNeededCount === 0
+        ? 0
+        : options?.overrideCreditsTotal != null
+          ? Math.min(rawNeededCount, Math.max(0, options.overrideCreditsTotal))
+          : options?.computeCreditsForCount
+            ? Math.min(rawNeededCount, Math.max(0, options.computeCreditsForCount(rawNeededCount)))
+            : rawNeededCount;
 
     // Stap 2: Eén ACID-transactie (`FOR UPDATE`) voor credit-afschrijving
     let balanceAfterCharge = 0;
@@ -935,9 +960,11 @@ class PrismaPostGisRepository implements PortfolioRepository {
             userId,
             amount: -creditsNeeded,
             type: "lookup",
-            description: `Koopsom opvraging (${creditsNeeded} ${
-              creditsNeeded === 1 ? "perceel" : "percelen"
-            })`,
+            description:
+              options?.transactionDescription ??
+              `Koopsom opvraging (${rawNeededCount} ${
+                rawNeededCount === 1 ? "perceel" : "percelen"
+              })`,
           },
         });
 
@@ -1115,18 +1142,33 @@ class PrismaPostGisRepository implements PortfolioRepository {
 
     // Stap 4: Automatische terugboeking voor eventueel gefaalde lookups
     const failedCount = fetchedOutcomes.filter((r) => r.status === "failed").length;
-    if (failedCount > 0) {
+    const succeededCount = fetchedOutcomes.length - failedCount;
+    const expectedCreditsForSucceeded =
+      succeededCount === 0
+        ? 0
+        : options?.computeCreditsForCount
+          ? Math.min(
+              succeededCount,
+              Math.max(0, options.computeCreditsForCount(succeededCount))
+            )
+          : succeededCount;
+    const refundCredits =
+      failedCount > 0
+        ? Math.max(0, creditsNeeded - expectedCreditsForSucceeded)
+        : 0;
+
+    if (refundCredits > 0) {
       balanceAfterCharge = await prisma.$transaction(async (tx) => {
         const updated = await tx.$queryRaw<{ credits_balance: number }[]>`
           UPDATE users
-          SET credits_balance = credits_balance + ${failedCount}
+          SET credits_balance = credits_balance + ${refundCredits}
           WHERE id = ${userId}::uuid
           RETURNING credits_balance
         `;
         await tx.creditTransaction.create({
           data: {
             userId,
-            amount: failedCount,
+            amount: refundCredits,
             type: "refund",
             description: `Automatische terugboeking (${failedCount} mislukte Kadaster-opvraging)`,
           },
@@ -1135,12 +1177,35 @@ class PrismaPostGisRepository implements PortfolioRepository {
       });
     }
 
+    // Stap 5: Indien autoFollow is ingeschakeld (bijv. straat/PC6-bundel), sla alle ontgrendelde percelen direct op in Mijn Omgeving
+    if (options?.autoFollow) {
+      const followParcelIds = [
+        ...alreadyUnlocked.map((r) => r.parcel_id),
+        ...needCreditRows
+          .filter((r) => {
+            const out = fetchedOutcomes.find(
+              (f) => f.kadastraleAanduiding === r.kadastrale_aanduiding
+            );
+            return out && out.status !== "failed";
+          })
+          .map((r) => r.parcel_id),
+      ];
+      if (followParcelIds.length > 0) {
+        await prisma.$executeRaw`
+          INSERT INTO followed_parcels (user_id, parcel_id, has_unread_mutation)
+          SELECT ${userId}::uuid, pid, false
+          FROM UNNEST(${followParcelIds}::uuid[]) AS pid
+          ON CONFLICT (user_id, parcel_id) DO NOTHING
+        `;
+      }
+    }
+
     return {
-      creditsChargedTotal: creditsNeeded - failedCount,
-      creditsRefundedTotal: failedCount,
+      creditsChargedTotal: creditsNeeded - refundCredits,
+      creditsRefundedTotal: refundCredits,
       newCreditsBalance: balanceAfterCharge,
       alreadyUnlockedCount: alreadyUnlocked.length,
-      newlyUnlockedCount: fetchedOutcomes.length - failedCount,
+      newlyUnlockedCount: succeededCount,
       failedCount,
       results,
     };
@@ -1770,7 +1835,8 @@ class InMemoryDemoRepository implements PortfolioRepository {
 
   async unlockParcelsBulk(
     userId: string,
-    items: BulkUnlockParcelInput[]
+    items: BulkUnlockParcelInput[],
+    options?: BulkUnlockOptions
   ): Promise<BulkUnlockResponse> {
     const store = getDemoStore();
     const user = this.getOrCreateUser(userId);
@@ -1888,7 +1954,19 @@ class InMemoryDemoRepository implements PortfolioRepository {
       }
     }
 
-    const creditsNeeded = needCharge.length;
+    const rawNeededCount = needCharge.length;
+    const creditsNeeded =
+      rawNeededCount === 0
+        ? 0
+        : options?.overrideCreditsTotal != null
+          ? Math.min(rawNeededCount, Math.max(0, options.overrideCreditsTotal))
+          : options?.computeCreditsForCount
+            ? Math.min(
+                rawNeededCount,
+                Math.max(0, options.computeCreditsForCount(rawNeededCount))
+              )
+            : rawNeededCount;
+
     if (user.creditsBalance < creditsNeeded) {
       throw new AppError(
         `Onvoldoende credits: je hebt ${user.creditsBalance} credits maar ${creditsNeeded} nodig voor deze selectie.`,
@@ -2014,16 +2092,44 @@ class InMemoryDemoRepository implements PortfolioRepository {
     );
 
     const failedCount = fetched.filter((f) => f.status === "failed").length;
-    if (failedCount > 0) {
-      user.creditsBalance += failedCount;
+    const succeededCount = fetched.length - failedCount;
+    const expectedCreditsForSucceeded =
+      succeededCount === 0
+        ? 0
+        : options?.computeCreditsForCount
+          ? Math.min(
+              succeededCount,
+              Math.max(0, options.computeCreditsForCount(succeededCount))
+            )
+          : succeededCount;
+    const refundCredits =
+      failedCount > 0
+        ? Math.max(0, creditsNeeded - expectedCreditsForSucceeded)
+        : 0;
+
+    if (refundCredits > 0) {
+      user.creditsBalance += refundCredits;
+    }
+
+    if (options?.autoFollow) {
+      const nowIso = new Date().toISOString();
+      for (const r of [...alreadyUnlocked, ...fetched]) {
+        if (r.status === "failed") continue;
+        if (!user.followed.has(r.kadastraleAanduiding)) {
+          user.followed.set(r.kadastraleAanduiding, {
+            hasUnreadMutation: false,
+            followedAt: nowIso,
+          });
+        }
+      }
     }
 
     return {
-      creditsChargedTotal: creditsNeeded - failedCount,
-      creditsRefundedTotal: failedCount,
+      creditsChargedTotal: creditsNeeded - refundCredits,
+      creditsRefundedTotal: refundCredits,
       newCreditsBalance: user.creditsBalance,
       alreadyUnlockedCount: alreadyUnlocked.length,
-      newlyUnlockedCount: fetched.length - failedCount,
+      newlyUnlockedCount: succeededCount,
       failedCount,
       results: [...alreadyUnlocked, ...fetched],
     };
@@ -2076,9 +2182,12 @@ export async function checkDatabaseHealth(force = false): Promise<{
     const row = rows[0];
     dbHealthCheckedAt = now;
 
-    if (row?.parcels_table && row?.postgis_ver) {
+    if (row?.parcels_table) {
       lastDbStatus = "postgis_ready";
-      return { status: "postgis_ready", postgisVersion: row.postgis_ver };
+      return {
+        status: "postgis_ready",
+        postgisVersion: row.postgis_ver ?? "native-postgresql",
+      };
     }
 
     lastDbStatus = "missing_tables_or_postgis";
