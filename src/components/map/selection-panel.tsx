@@ -286,10 +286,16 @@ export function SelectionPanel({
                 portfolioEntry?.woningtype ?? parcel.woningtype ?? null;
               const omschrijving =
                 portfolioEntry?.omschrijving ?? parcel.omschrijving ?? null;
-              const wozWaardeEuro =
-                portfolioEntry?.wozWaardeEuro ?? parcel.wozWaardeEuro ?? null;
-              const wozPeildatum =
-                portfolioEntry?.wozPeildatum ?? parcel.wozPeildatum ?? null;
+              const isFollowedOrUnlocked = isFollowed || unlockedCents != null;
+              const wozWaardeEuro = isFollowedOrUnlocked
+                ? (portfolioEntry?.wozWaardeEuro ?? null)
+                : null;
+              const wozPeildatum = isFollowedOrUnlocked
+                ? (portfolioEntry?.wozPeildatum ?? null)
+                : null;
+              const wozHistory = isFollowedOrUnlocked
+                ? portfolioEntry?.wozHistory
+                : undefined;
               const euroPerWoonM2 = computeEuroPerM2(unlockedCents, woonM2);
               const isExpanded =
                 effectiveExpandedCode === parcel.kadastraleAanduiding;
@@ -441,12 +447,17 @@ export function SelectionPanel({
                         omschrijving={omschrijving}
                         wozWaardeEuro={wozWaardeEuro}
                         wozPeildatum={wozPeildatum}
-                        wozFetchedAt={portfolioEntry?.wozFetchedAt ?? null}
+                        wozHistory={wozHistory}
+                        wozFetchedAt={
+                          isFollowedOrUnlocked
+                            ? (portfolioEntry?.wozFetchedAt ?? null)
+                            : null
+                        }
                         unlockedKoopsomCents={unlockedCents}
                         unlockedTransactiedatum={unlockedDate}
                         latestTransactiedatum={latestTxDate}
                         hasUnreadMutation={hasMutation}
-                        isFollowedOrUnlocked={isFollowed || unlockedCents != null}
+                        isFollowedOrUnlocked={isFollowedOrUnlocked}
                         streetViewHeightClass="h-[172px]"
                       />
                     </div>

@@ -87,6 +87,9 @@ import {
   getEffectiveTransactionDate,
   isDateInPeriod,
   isPeriodFilterActive,
+  isPointInViewportBounds,
+  normalizeWozHistory,
+  resolveWozForPeriod,
   type TimelinePlaybackEvent,
 } from "@/lib/period-filter";
 
@@ -143,6 +146,9 @@ export function PortfolioDashboard() {
   const [searchQuery, setSearchQuery] = React.useState("");
   const [focusedCode, setFocusedCode] = React.useState<string | null>(null);
   const [unlockingCode, setUnlockingCode] = React.useState<string | null>(null);
+  const [viewportBounds, setViewportBounds] = React.useState<
+    [number, number, number, number] | null
+  >(null);
   const [feedback, setFeedback] = React.useState<DashboardFeedbackState | null>(
     null
   );
@@ -259,11 +265,40 @@ export function PortfolioDashboard() {
   );
 
   const periodActive = isPeriodFilterActive(periodFilter);
+  const isWozMetric = colorMetric === "woz";
 
-  const allTransactionDates = React.useMemo(
-    () => allParcels.map((p) => getEffectiveTransactionDate(p)),
-    [allParcels]
-  );
+  // Laat WOZ-waarden direct meebewegen met de actieve tijdsfilter (standaard: laatst bekende WOZ)
+  const periodAdjustedParcels = React.useMemo(() => {
+    if (!periodActive) return allParcels;
+    return allParcels.map((p) => {
+      const resolved = resolveWozForPeriod(p, periodFilter);
+      return {
+        ...p,
+        wozWaardeEuro: resolved.waardeEuro,
+        wozPeildatum: resolved.peildatum,
+      };
+    });
+  }, [allParcels, periodActive, periodFilter]);
+
+  const wozParcelsInViewport = React.useMemo(() => {
+    if (!viewportBounds) return allParcels;
+    return allParcels.filter((p) =>
+      isPointInViewportBounds(p.centroidLngLat, viewportBounds)
+    );
+  }, [allParcels, viewportBounds]);
+
+  const allTransactionDates = React.useMemo(() => {
+    if (isWozMetric) {
+      const dates: Array<string | null> = [];
+      for (const p of wozParcelsInViewport) {
+        for (const pt of normalizeWozHistory(p)) {
+          dates.push(pt.peildatum);
+        }
+      }
+      return dates;
+    }
+    return allParcels.map((p) => getEffectiveTransactionDate(p));
+  }, [isWozMetric, wozParcelsInViewport, allParcels]);
 
   const playbackEvents = React.useMemo<TimelinePlaybackEvent[]>(() => {
     const out: TimelinePlaybackEvent[] = [];
@@ -284,9 +319,24 @@ export function PortfolioDashboard() {
   }, [allParcels]);
 
   const playback = useTimelinePlayback({
+    mode: isWozMetric ? "woz" : "transactions",
     events: playbackEvents,
+    wozParcelsInViewport,
     onPeriodChange: setPeriodFilter,
   });
+
+  const wozScaleReferenceValues = React.useMemo(() => {
+    if (!isWozMetric || (!periodActive && playback.status === "idle")) {
+      return undefined;
+    }
+    const vals: number[] = [];
+    for (const p of wozParcelsInViewport) {
+      for (const pt of normalizeWozHistory(p)) {
+        if (pt.waardeEuro > 0) vals.push(pt.waardeEuro);
+      }
+    }
+    return vals.length >= 2 ? vals : undefined;
+  }, [isWozMetric, periodActive, playback.status, wozParcelsInViewport]);
 
   const handleFocusPlaybackEvent = React.useCallback(
     (ev: TimelinePlaybackEvent) => {
@@ -309,18 +359,36 @@ export function PortfolioDashboard() {
   }, []);
 
   const periodMatchedPortfolioCount = React.useMemo(() => {
+    if (isWozMetric) {
+      const inViewCodes = new Set(
+        wozParcelsInViewport.map((p) => p.kadastraleAanduiding)
+      );
+      return periodAdjustedParcels.filter(
+        (p) =>
+          inViewCodes.has(p.kadastraleAanduiding) &&
+          p.wozWaardeEuro != null &&
+          p.wozWaardeEuro > 0
+      ).length;
+    }
     if (!periodActive) return allParcels.length;
     return allParcels.filter((p) =>
       isDateInPeriod(getEffectiveTransactionDate(p), periodFilter)
     ).length;
-  }, [allParcels, periodActive, periodFilter]);
+  }, [
+    isWozMetric,
+    wozParcelsInViewport,
+    periodAdjustedParcels,
+    allParcels,
+    periodActive,
+    periodFilter,
+  ]);
 
   const mapParcels = React.useMemo(() => {
-    if (!periodActive) return allParcels;
-    return allParcels.filter((p) =>
+    if (!periodActive || isWozMetric) return periodAdjustedParcels;
+    return periodAdjustedParcels.filter((p) =>
       isDateInPeriod(getEffectiveTransactionDate(p), periodFilter)
     );
-  }, [allParcels, periodActive, periodFilter]);
+  }, [periodAdjustedParcels, periodActive, isWozMetric, periodFilter]);
 
   const followedIds = React.useMemo(
     () => mapParcels.map((p) => p.kadastraleAanduiding),
@@ -390,9 +458,10 @@ export function PortfolioDashboard() {
   const filteredParcels = React.useMemo(() => {
     if (filterTab === "areas") return [];
     const q = searchQuery.trim().toLowerCase();
-    return allParcels.filter((p) => {
+    return periodAdjustedParcels.filter((p) => {
       if (
         periodActive &&
+        !isWozMetric &&
         !isDateInPeriod(getEffectiveTransactionDate(p), periodFilter)
       ) {
         return false;
@@ -407,7 +476,14 @@ export function PortfolioDashboard() {
         (p.postcode ?? "").toLowerCase().includes(q)
       );
     });
-  }, [allParcels, filterTab, searchQuery, periodActive, periodFilter]);
+  }, [
+    periodAdjustedParcels,
+    filterTab,
+    searchQuery,
+    periodActive,
+    isWozMetric,
+    periodFilter,
+  ]);
 
   const listFilterKey = `${filterTab}|${searchQuery.trim().toLowerCase()}|${periodFilter.preset}|${periodFilter.from ?? ""}|${periodFilter.to ?? ""}`;
   const [visibleState, setVisibleState] = React.useState<{
@@ -870,7 +946,7 @@ export function PortfolioDashboard() {
               {/* Exacte 4-traps geprioriteerde perceellijst binnen dit gevolgde gebied */}
               <AreaParcelsList
                 area={activeArea}
-                portfolioParcels={allParcels}
+                portfolioParcels={periodAdjustedParcels}
                 periodFilter={periodFilter}
                 unlockingCode={unlockingCode}
                 isBulkUnlockPending={bulkUnlockMutation.isPending}
@@ -1404,6 +1480,7 @@ export function PortfolioDashboard() {
                                       omschrijving={parcel.omschrijving}
                                       wozWaardeEuro={parcel.wozWaardeEuro}
                                       wozPeildatum={parcel.wozPeildatum}
+                                      wozHistory={parcel.wozHistory}
                                       wozFetchedAt={parcel.wozFetchedAt}
                                       unlockedKoopsomCents={
                                         parcel.unlockedKoopsomCents
@@ -1521,6 +1598,8 @@ export function PortfolioDashboard() {
             playbackPopPoints={playback.recentPoppedEvents}
             colorMetric={colorMetric}
             onColorMetricChange={setColorMetric}
+            wozScaleReferenceValues={wozScaleReferenceValues}
+            onViewportBoundsChange={setViewportBounds}
             showLegend={true}
             onToggleParcel={handleMapClickParcel}
             onClickOverviewParcel={focusPortfolioParcelFromMap}

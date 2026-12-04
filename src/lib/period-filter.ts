@@ -510,3 +510,271 @@ export function buildPlaybackFrames(
   };
 }
 
+// =============================================================================
+// Historische WOZ-waarden over tijd (tijdsfilter + viewport-gebonden afspelen)
+// =============================================================================
+
+export interface WozValuePoint {
+  peildatum: string;
+  waardeEuro: number;
+}
+
+export interface ResolvedWozForPeriod {
+  waardeEuro: number | null;
+  peildatum: string | null;
+  /** Oudste bekende WOZ (of beginwaarde) voor groei-indicatie */
+  baselineWaardeEuro: number | null;
+  baselinePeildatum: string | null;
+}
+
+export function normalizeWozHistory(item: {
+  wozWaardeEuro?: number | null;
+  wozPeildatum?: string | null;
+  wozHistory?: WozValuePoint[] | null;
+}): WozValuePoint[] {
+  const byDate = new Map<string, number>();
+
+  if (Array.isArray(item.wozHistory)) {
+    for (const pt of item.wozHistory) {
+      const iso = normalizeIsoDate(pt.peildatum);
+      if (iso && Number.isFinite(pt.waardeEuro) && pt.waardeEuro > 0) {
+        byDate.set(iso, Math.round(pt.waardeEuro));
+      }
+    }
+  }
+
+  if (
+    item.wozWaardeEuro != null &&
+    Number.isFinite(item.wozWaardeEuro) &&
+    item.wozWaardeEuro > 0
+  ) {
+    const iso = normalizeIsoDate(item.wozPeildatum);
+    if (iso && !byDate.has(iso)) {
+      byDate.set(iso, Math.round(item.wozWaardeEuro));
+    }
+  }
+
+  return Array.from(byDate.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([peildatum, waardeEuro]) => ({ peildatum, waardeEuro }));
+}
+
+/**
+ * Bepaalt de geldende WOZ-waarde van een perceel voor de gekozen tijdsfilter:
+ * - Bij "Alle perioden": de laatst bekende WOZ-waarde.
+ * - Bij een actieve tijdsfilter of Play-stap `[from, to]`: de meest recente
+ *   bekende WOZ-waarde op of vóór `to` (waardoor de waarde vloeiend meebeweegt
+ *   met elke jaarstap op de tijdlijn).
+ */
+export function resolveWozForPeriod(
+  item: {
+    wozWaardeEuro?: number | null;
+    wozPeildatum?: string | null;
+    wozHistory?: WozValuePoint[] | null;
+  },
+  filter: PeriodFilterValue,
+  now: Date = new Date()
+): ResolvedWozForPeriod {
+  const history = normalizeWozHistory(item);
+  if (history.length === 0) {
+    // Fallback als er wel een waarde is maar geen peildatum
+    if (
+      !isPeriodFilterActive(filter) &&
+      item.wozWaardeEuro != null &&
+      item.wozWaardeEuro > 0
+    ) {
+      return {
+        waardeEuro: Math.round(item.wozWaardeEuro),
+        peildatum: normalizeIsoDate(item.wozPeildatum),
+        baselineWaardeEuro: null,
+        baselinePeildatum: null,
+      };
+    }
+    return {
+      waardeEuro: null,
+      peildatum: null,
+      baselineWaardeEuro: null,
+      baselinePeildatum: null,
+    };
+  }
+
+  const baseline = history[0];
+
+  if (!isPeriodFilterActive(filter)) {
+    const latest = history[history.length - 1];
+    return {
+      waardeEuro: latest.waardeEuro,
+      peildatum: latest.peildatum,
+      baselineWaardeEuro: history.length > 1 ? baseline.waardeEuro : null,
+      baselinePeildatum: history.length > 1 ? baseline.peildatum : null,
+    };
+  }
+
+  const { to } = resolvePeriodBounds(filter, now);
+  const todayUtc = new Date(
+    Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+  );
+  const cutoff = to ?? toIsoDateOnly(todayUtc);
+
+  let match: WozValuePoint | null = null;
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].peildatum <= cutoff) {
+      match = history[i];
+      break;
+    }
+  }
+
+  if (!match) {
+    return {
+      waardeEuro: null,
+      peildatum: null,
+      baselineWaardeEuro: null,
+      baselinePeildatum: null,
+    };
+  }
+
+  return {
+    waardeEuro: match.waardeEuro,
+    peildatum: match.peildatum,
+    baselineWaardeEuro:
+      baseline.peildatum < match.peildatum ? baseline.waardeEuro : null,
+    baselinePeildatum:
+      baseline.peildatum < match.peildatum ? baseline.peildatum : null,
+  };
+}
+
+/**
+ * Controleert of een `[lng, lat]` punt binnen de actuele kaart-viewport `[west, south, east, north]` valt.
+ */
+export function isPointInViewportBounds(
+  lngLat: [number, number],
+  bounds: [number, number, number, number] | null | undefined
+): boolean {
+  if (!bounds) return true;
+  const [west, south, east, north] = bounds;
+  const [lng, lat] = lngLat;
+  return lng >= west && lng <= east && lat >= south && lat <= north;
+}
+
+export interface WozPlaybackFrameSummary {
+  peiljaar: number;
+  peildatum: string;
+  parcelCount: number;
+  medianWozEuro: number | null;
+  deltaPctFromStart: number | null;
+  startYear: number | null;
+}
+
+export interface WozPlaybackFrame {
+  dateIso: string;
+  progress: number;
+  baseDwellMs: number;
+  summary: WozPlaybackFrameSummary;
+}
+
+function computeMedian(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid];
+  return Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+}
+
+/**
+ * Bouwt jaarlijkse afspeelstappen voor de WOZ-ontwikkeling van uitsluitend
+ * de gevolgde/gekochte percelen die op dat moment in beeld zijn.
+ */
+export function buildWozPlaybackFrames(
+  parcelsInViewport: Array<{
+    wozWaardeEuro?: number | null;
+    wozPeildatum?: string | null;
+    wozHistory?: WozValuePoint[] | null;
+  }>
+): {
+  startDate: string | null;
+  endDate: string;
+  frames: WozPlaybackFrame[];
+} {
+  const normalizedHistories = parcelsInViewport
+    .map((p) => normalizeWozHistory(p))
+    .filter((h) => h.length > 0);
+
+  if (normalizedHistories.length === 0) {
+    const today = toIsoDateOnly(new Date());
+    return { startDate: null, endDate: today, frames: [] };
+  }
+
+  const peildatumSet = new Set<string>();
+  for (const hist of normalizedHistories) {
+    for (const pt of hist) {
+      peildatumSet.add(pt.peildatum);
+    }
+  }
+
+  const sortedDates = Array.from(peildatumSet).sort();
+  if (sortedDates.length === 0) {
+    const today = toIsoDateOnly(new Date());
+    return { startDate: null, endDate: today, frames: [] };
+  }
+
+  const startDate = sortedDates[0];
+  const endDate = sortedDates[sortedDates.length - 1];
+  const startYear = Number.parseInt(startDate.slice(0, 4), 10) || null;
+  let baselineMedian: number | null = null;
+
+  const frames: WozPlaybackFrame[] = sortedDates.map((dateIso, idx) => {
+    const activeValues: number[] = [];
+    for (const hist of normalizedHistories) {
+      let latestAtDate: number | null = null;
+      for (let i = hist.length - 1; i >= 0; i--) {
+        if (hist[i].peildatum <= dateIso) {
+          latestAtDate = hist[i].waardeEuro;
+          break;
+        }
+      }
+      if (latestAtDate != null && latestAtDate > 0) {
+        activeValues.push(latestAtDate);
+      }
+    }
+
+    const medianWozEuro = computeMedian(activeValues);
+    if (idx === 0 && medianWozEuro != null) {
+      baselineMedian = medianWozEuro;
+    }
+
+    const deltaPctFromStart =
+      idx > 0 &&
+      baselineMedian != null &&
+      baselineMedian > 0 &&
+      medianWozEuro != null
+        ? Math.round(((medianWozEuro - baselineMedian) / baselineMedian) * 100)
+        : idx === 0
+          ? 0
+          : null;
+
+    const progress =
+      sortedDates.length === 1 ? 1 : idx / (sortedDates.length - 1);
+
+    return {
+      dateIso,
+      progress,
+      baseDwellMs: 1150,
+      summary: {
+        peiljaar: Number.parseInt(dateIso.slice(0, 4), 10),
+        peildatum: dateIso,
+        parcelCount: activeValues.length,
+        medianWozEuro,
+        deltaPctFromStart,
+        startYear,
+      },
+    };
+  });
+
+  return {
+    startDate,
+    endDate,
+    frames,
+  };
+}
+
+

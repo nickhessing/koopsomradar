@@ -68,9 +68,9 @@ export async function GET(request: NextRequest) {
   let appliedMigrations: string[] = [];
   let enrichmentColumnsReady = false;
   let wozColumnsReady = false;
-
+  let wozHistoryTableReady = false;
   if (dbHealth.status === "postgis_ready") {
-    const [migRows, colRows] = await Promise.all([
+    const [migRows, colRows, tblRows] = await Promise.all([
       prisma
         .$queryRawUnsafe<Array<{ filename: string }>>(
           `SELECT filename FROM _koopsomradar_migrations ORDER BY filename ASC`
@@ -82,7 +82,12 @@ export async function GET(request: NextRequest) {
            FROM information_schema.columns
            WHERE table_schema = 'public'
              AND table_name = 'parcels'
-             AND column_name IN ('energielabel', 'bouwjaar', 'omschrijving', 'latest_transactiedatum', 'enriched_at', 'woz_waarde_euro', 'woz_peildatum')`
+             AND column_name IN ('energielabel', 'bouwjaar', 'omschrijving', 'latest_transactiedatum', 'enriched_at', 'woz_waarde_euro', 'woz_peildatum', 'woz_fetched_at')`
+        )
+        .catch(() => []),
+      prisma
+        .$queryRawUnsafe<Array<{ exists: boolean }>>(
+          `SELECT to_regclass('public.parcel_woz_history') IS NOT NULL AS exists`
         )
         .catch(() => []),
     ]);
@@ -95,7 +100,10 @@ export async function GET(request: NextRequest) {
       colSet.has("latest_transactiedatum") &&
       colSet.has("enriched_at");
     wozColumnsReady =
-      colSet.has("woz_waarde_euro") && colSet.has("woz_peildatum");
+      colSet.has("woz_waarde_euro") &&
+      colSet.has("woz_peildatum") &&
+      colSet.has("woz_fetched_at");
+    wozHistoryTableReady = Boolean(tblRows[0]?.exists);
   }
 
   const supabase = getSupabaseConfig();
@@ -113,6 +121,7 @@ export async function GET(request: NextRequest) {
         hasDirectUrl: Boolean(getDirectDatabaseUrl()),
         enrichmentColumnsReady,
         wozColumnsReady,
+        wozHistoryTableReady,
         appliedMigrations,
       },
       redis: redisStatus,

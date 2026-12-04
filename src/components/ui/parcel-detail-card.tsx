@@ -37,6 +37,8 @@ export interface ParcelDetailCardProps {
   omschrijving?: string | null;
   wozWaardeEuro?: number | null;
   wozPeildatum?: string | null;
+  /** Volledige chronologische WOZ-reeks (oplopend op peildatum) */
+  wozHistory?: Array<{ peildatum: string; waardeEuro: number }>;
   /** Tijdstip waarop WOZ gecontroleerd is (null = nog in batch-wachtrij) */
   wozFetchedAt?: string | null;
   unlockedKoopsomCents?: number | null;
@@ -77,6 +79,7 @@ export function ParcelDetailCard({
   omschrijving,
   wozWaardeEuro,
   wozPeildatum,
+  wozHistory,
   wozFetchedAt,
   unlockedKoopsomCents,
   unlockedTransactiedatum,
@@ -259,26 +262,33 @@ export function ParcelDetailCard({
               <Landmark className="h-2.5 w-2.5" strokeWidth={1.75} />
               WOZ-waarde
             </dt>
-            <dd className="mt-0.5 flex flex-wrap items-baseline gap-1.5">
-              {wozWaardeEuro != null && wozWaardeEuro > 0 ? (
-                <>
-                  <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                    {formatEuro(wozWaardeEuro)}
-                  </span>
-                  {wozPeilYear && (
-                    <span className="text-[10px] text-slate-400 tabular-nums">
-                      peil {wozPeilYear}
+            <dd className="mt-0.5 space-y-0.5">
+              <div className="flex flex-wrap items-baseline gap-1.5">
+                {wozWaardeEuro != null && wozWaardeEuro > 0 ? (
+                  <>
+                    <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                      {formatEuro(wozWaardeEuro)}
                     </span>
-                  )}
-                </>
-              ) : wozFetchedAt ? (
-                <span className="font-normal text-slate-400">
-                  Geen WOZ geregistreerd
-                </span>
-              ) : (
-                <span className="font-normal text-slate-400">
-                  Wordt opgehaald…
-                </span>
+                    {wozPeilYear && (
+                      <span className="text-[10px] text-slate-400 tabular-nums">
+                        peil {wozPeilYear}
+                      </span>
+                    )}
+                  </>
+                ) : wozFetchedAt ? (
+                  <span className="font-normal text-slate-400">
+                    Geen WOZ geregistreerd
+                  </span>
+                ) : (
+                  <span className="font-normal text-slate-400">
+                    Wordt opgehaald…
+                  </span>
+                )}
+              </div>
+              {wozFetchedAt && (
+                <div className="text-[9.5px] text-slate-400 tabular-nums">
+                  Opgehaald {formatDutchDate(wozFetchedAt)}
+                </div>
               )}
             </dd>
           </div>
@@ -338,6 +348,75 @@ export function ParcelDetailCard({
           </dd>
         </div>
       </dl>
+
+      {/* 6. Compacte WOZ-waarde ontwikkeling over tijd (indien meerjarige reeks beschikbaar) */}
+      {wozHistory && wozHistory.length >= 2 && isFollowedOrUnlocked && (() => {
+        const sorted = [...wozHistory].sort((a, b) =>
+          a.peildatum.localeCompare(b.peildatum)
+        );
+        const first = sorted[0];
+        const last = sorted[sorted.length - 1];
+        const maxVal = Math.max(...sorted.map((p) => p.waardeEuro));
+        const minVal = Math.min(...sorted.map((p) => p.waardeEuro));
+        const span = Math.max(1, maxVal - minVal);
+        const totalPct =
+          first.waardeEuro > 0
+            ? Math.round(
+                ((last.waardeEuro - first.waardeEuro) / first.waardeEuro) * 100
+              )
+            : null;
+
+        return (
+          <div className="rounded-lg border border-blue-100/80 bg-blue-50/35 px-2.5 py-2">
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-[10px]">
+              <span className="font-semibold tracking-wider text-blue-800/80 uppercase">
+                WOZ-ontwikkeling ({first.peildatum.slice(0, 4)}–
+                {last.peildatum.slice(0, 4)})
+              </span>
+              {totalPct != null && (
+                <span className="font-mono font-semibold text-blue-700 tabular-nums">
+                  {totalPct >= 0 ? `+${totalPct}%` : `${totalPct}%`}
+                </span>
+              )}
+            </div>
+            <div className="flex h-8 items-end gap-1">
+              {sorted.map((pt) => {
+                const yr = pt.peildatum.slice(0, 4);
+                const isActiveYear = wozPeilYear === yr;
+                const heightPct = Math.max(
+                  22,
+                  Math.round(((pt.waardeEuro - minVal) / span) * 78 + 22)
+                );
+                return (
+                  <div
+                    key={pt.peildatum}
+                    title={`Peiljaar ${yr}: ${formatEuro(pt.waardeEuro)}`}
+                    className="flex h-full flex-1 flex-col items-center justify-end"
+                  >
+                    <div
+                      className={cn(
+                        "w-full rounded-t-xs transition-all duration-300",
+                        isActiveYear
+                          ? "bg-blue-600 shadow-[0_0_6px_rgba(37,99,235,0.45)]"
+                          : "bg-blue-300/75"
+                      )}
+                      style={{ height: `${heightPct}%` }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+            <div className="mt-1 flex items-center justify-between font-mono text-[9.5px] text-slate-400 tabular-nums">
+              <span>
+                {first.peildatum.slice(0, 4)}: {formatEuro(first.waardeEuro)}
+              </span>
+              <span>
+                {last.peildatum.slice(0, 4)}: {formatEuro(last.waardeEuro)}
+              </span>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

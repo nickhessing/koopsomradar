@@ -56,7 +56,7 @@ export async function POST(request: NextRequest) {
         woonOppervlakteM2: p.woonOppervlakteM2 ?? null,
       })),
       existingSharedMap,
-      { includeTransactionPing: true, signal: request.signal }
+      { includeTransactionPing: true, includeWoz: false, signal: request.signal }
     );
 
     // Sla nieuw verrijkte percelen direct gedeeld op in de database
@@ -81,8 +81,17 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    // WOZ-waarden worden uitsluitend opgehaald en getoond voor gevolgde of gekochte percelen
+    const previewResults = Array.from(enrichedMap.values()).map((r) => ({
+      ...r,
+      wozWaardeEuro: null,
+      wozPeildatum: null,
+      wozHistory: [],
+      wozFetchedAt: null,
+    }));
+
     return NextResponse.json(
-      { results: Array.from(enrichedMap.values()) },
+      { results: previewResults },
       {
         status: 200,
         headers: {

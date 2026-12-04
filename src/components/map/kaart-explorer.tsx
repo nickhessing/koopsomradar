@@ -48,6 +48,9 @@ import {
   getEffectiveTransactionDate,
   isDateInPeriod,
   isPeriodFilterActive,
+  isPointInViewportBounds,
+  normalizeWozHistory,
+  resolveWozForPeriod,
   type TimelinePlaybackEvent,
 } from "@/lib/period-filter";
 
@@ -84,6 +87,9 @@ export function KaartExplorer() {
   const [activeArea, setActiveArea] = React.useState<AreaDetails | null>(null);
   const [isNavigatingArea, setIsNavigatingArea] = React.useState(false);
   const [unlockingCode, setUnlockingCode] = React.useState<string | null>(null);
+  const [viewportBounds, setViewportBounds] = React.useState<
+    [number, number, number, number] | null
+  >(null);
   const [actionFeedback, setActionFeedback] =
     React.useState<ActionFeedbackState | null>(null);
 
@@ -500,8 +506,45 @@ export function KaartExplorer() {
   }, [portfolioData?.parcels]);
 
   const periodActive = isPeriodFilterActive(periodFilter);
+  const isWozMetric = colorMetric === "woz";
+
+  // Laat WOZ-waarden op kaart, hover-pill en detailkaarten direct meebewegen met de tijdsfilter
+  // (standaard: laatst bekende WOZ-waarde wanneer tijdsfilter op "Alle perioden" staat)
+  const periodAdjustedPortfolioByCode = React.useMemo(() => {
+    if (!periodActive) return portfolioByCode;
+    const out: Record<string, PortfolioParcelItem> = {};
+    for (const [code, item] of Object.entries(portfolioByCode)) {
+      const resolved = resolveWozForPeriod(item, periodFilter);
+      out[code] = {
+        ...item,
+        wozWaardeEuro: resolved.waardeEuro,
+        wozPeildatum: resolved.peildatum,
+      };
+    }
+    return out;
+  }, [portfolioByCode, periodActive, periodFilter]);
+
+  // Percelen die op dit moment in beeld zijn (uitsluitend gevolgd of gekocht) voor WOZ-afspeelmodus
+  const wozParcelsInViewport = React.useMemo(() => {
+    const items = Object.values(portfolioByCode).filter(
+      (p) => p.isFollowed || p.unlockedKoopsomCents != null
+    );
+    if (!viewportBounds) return items;
+    return items.filter((p) =>
+      isPointInViewportBounds(p.centroidLngLat, viewportBounds)
+    );
+  }, [portfolioByCode, viewportBounds]);
 
   const allTransactionDates = React.useMemo(() => {
+    if (isWozMetric) {
+      const dates: Array<string | null> = [];
+      for (const item of wozParcelsInViewport) {
+        for (const pt of normalizeWozHistory(item)) {
+          dates.push(pt.peildatum);
+        }
+      }
+      return dates;
+    }
     const seen = new Set<string>();
     const dates: Array<string | null> = [];
     for (const item of Object.values(portfolioByCode)) {
@@ -513,7 +556,7 @@ export function KaartExplorer() {
       dates.push(sel.latestTransactiedatum ?? null);
     }
     return dates;
-  }, [portfolioByCode, selectedParcels]);
+  }, [isWozMetric, wozParcelsInViewport, portfolioByCode, selectedParcels]);
 
   const playbackEvents = React.useMemo<TimelinePlaybackEvent[]>(() => {
     const seen = new Set<string>();
@@ -549,9 +592,26 @@ export function KaartExplorer() {
   }, [portfolioByCode, selectedParcels]);
 
   const playback = useTimelinePlayback({
+    mode: isWozMetric ? "woz" : "transactions",
     events: playbackEvents,
+    wozParcelsInViewport,
     onPeriodChange: setPeriodFilter,
   });
+
+  // Veranker de WOZ-kleurschaal over alle peiljaren van de percelen in beeld tijdens tijdsfilter/afspelen,
+  // zodat de waardestijging over tijd visueel zichtbaar wordt op de kaart.
+  const wozScaleReferenceValues = React.useMemo(() => {
+    if (!isWozMetric || (!periodActive && playback.status === "idle")) {
+      return undefined;
+    }
+    const vals: number[] = [];
+    for (const p of wozParcelsInViewport) {
+      for (const pt of normalizeWozHistory(p)) {
+        if (pt.waardeEuro > 0) vals.push(pt.waardeEuro);
+      }
+    }
+    return vals.length >= 2 ? vals : undefined;
+  }, [isWozMetric, periodActive, playback.status, wozParcelsInViewport]);
 
   const handleFocusPlaybackEvent = React.useCallback(
     (ev: TimelinePlaybackEvent) => {
@@ -567,23 +627,26 @@ export function KaartExplorer() {
   );
 
   const mapVisiblePortfolioByCode = React.useMemo(() => {
-    if (!periodActive) return portfolioByCode;
+    if (!periodActive) return periodAdjustedPortfolioByCode;
+    // In WOZ-modus blijven gevolgde/gekochte percelen altijd zichtbaar en tonen zij
+    // hun bij de periode horende historische WOZ-waarde (zonder weggefilterd te worden op transactiedatum).
+    if (isWozMetric) return periodAdjustedPortfolioByCode;
     const filtered: Record<string, PortfolioParcelItem> = {};
-    for (const [code, item] of Object.entries(portfolioByCode)) {
+    for (const [code, item] of Object.entries(periodAdjustedPortfolioByCode)) {
       const effDate = getEffectiveTransactionDate(item);
       if (isDateInPeriod(effDate, periodFilter)) {
         filtered[code] = item;
       }
     }
     return filtered;
-  }, [portfolioByCode, periodActive, periodFilter]);
+  }, [periodAdjustedPortfolioByCode, periodActive, periodFilter, isWozMetric]);
 
   const followedIdArray = React.useMemo(() => {
-    if (!periodActive) return Array.from(followedIds);
+    if (!periodActive || isWozMetric) return Array.from(followedIds);
     return Array.from(followedIds).filter((code) =>
       Boolean(mapVisiblePortfolioByCode[code])
     );
-  }, [followedIds, periodActive, mapVisiblePortfolioByCode]);
+  }, [followedIds, periodActive, isWozMetric, mapVisiblePortfolioByCode]);
 
   const unlockedPriceMap = React.useMemo(() => {
     const out: Record<string, number> = {};
@@ -652,6 +715,7 @@ export function KaartExplorer() {
       if (!byCode.has(sel.kadastraleAanduiding)) {
         if (
           periodActive &&
+          !isWozMetric &&
           !isDateInPeriod(sel.latestTransactiedatum ?? null, periodFilter)
         ) {
           continue;
@@ -663,8 +727,8 @@ export function KaartExplorer() {
           unlockedKoopsomCents: null,
           unlockedTransactiedatum: null,
           latestTransactiedatum: sel.latestTransactiedatum ?? null,
-          wozWaardeEuro: sel.wozWaardeEuro ?? null,
-          wozPeildatum: sel.wozPeildatum ?? null,
+          wozWaardeEuro: null,
+          wozPeildatum: null,
           perceelOppervlakteM2: sel.oppervlakte ?? null,
           woonOppervlakteM2: sel.woonOppervlakteM2 ?? null,
           hasUnreadMutation: false,
@@ -681,14 +745,29 @@ export function KaartExplorer() {
     selectedMap,
     followedIds,
     periodActive,
+    isWozMetric,
     periodFilter,
   ]);
 
   const periodMatchCounts = React.useMemo(() => {
+    if (isWozMetric) {
+      const total = wozParcelsInViewport.length;
+      const matched = wozParcelsInViewport.filter((p) => {
+        const adj = periodAdjustedPortfolioByCode[p.kadastraleAanduiding];
+        return adj?.wozWaardeEuro != null && adj.wozWaardeEuro > 0;
+      }).length;
+      return { matched, total };
+    }
     const total = Object.keys(portfolioByCode).length;
     const matched = Object.keys(mapVisiblePortfolioByCode).length;
     return { matched, total };
-  }, [portfolioByCode, mapVisiblePortfolioByCode]);
+  }, [
+    isWozMetric,
+    wozParcelsInViewport,
+    periodAdjustedPortfolioByCode,
+    portfolioByCode,
+    mapVisiblePortfolioByCode,
+  ]);
 
   const handleSelectArea = React.useCallback((area: AreaDetails) => {
     setActiveArea(area);
@@ -1337,12 +1416,14 @@ export function KaartExplorer() {
           followedIds={followedIdArray}
           unlockedPriceMap={unlockedPriceMap}
           mutationParcels={mutationParcels}
-          portfolioLookup={portfolioByCode}
+          portfolioLookup={periodAdjustedPortfolioByCode}
           overviewPoints={overviewPoints}
           areaOverlays={areaOverlays}
           playbackPopPoints={playback.recentPoppedEvents}
           colorMetric={colorMetric}
           onColorMetricChange={setColorMetric}
+          wozScaleReferenceValues={wozScaleReferenceValues}
+          onViewportBoundsChange={setViewportBounds}
           showLegend={
             Object.keys(unlockedPriceMap).length > 0 || overviewPoints.length > 0
           }
@@ -1502,7 +1583,7 @@ export function KaartExplorer() {
                   followAreaMutation.isPending || unfollowAreaMutation.isPending
                 }
                 isNavigating={isNavigatingArea}
-                portfolioParcels={portfolioData?.parcels ?? []}
+                portfolioParcels={Object.values(periodAdjustedPortfolioByCode)}
                 ephemeralUnlocks={ephemeralUnlocks}
                 periodFilter={periodFilter}
                 unlockingCode={unlockingCode}
@@ -1518,7 +1599,7 @@ export function KaartExplorer() {
               <SelectionPanel
                 selectedParcels={selectedParcels}
                 followedIds={followedIds}
-                portfolioByCode={portfolioByCode}
+                portfolioByCode={periodAdjustedPortfolioByCode}
                 activeLookup={activeLookup}
                 creditsBalance={account?.creditsBalance}
                 isFollowPending={

@@ -495,24 +495,38 @@ export function PeriodTimeline({
             aria-label={
               isPlaying
                 ? "Pauzeer tijdlijn"
-                : isFinished
-                  ? "Speel verkopen opnieuw af"
-                  : "Speel verkopen af door de tijd"
+                : playback?.mode === "woz"
+                  ? isFinished
+                    ? "Speel WOZ-ontwikkeling opnieuw af"
+                    : "Speel WOZ-ontwikkeling af van percelen in beeld"
+                  : isFinished
+                    ? "Speel verkopen opnieuw af"
+                    : "Speel verkopen af door de tijd"
             }
             title={
               isPlaying
                 ? "Pauzeer afspelen"
-                : isFinished
-                  ? "Speel opnieuw af vanaf de oudste verkoop"
-                  : "Speel alle verkopen af vanaf de eerste transactie tot vandaag"
+                : playback?.mode === "woz"
+                  ? isFinished
+                    ? "Speel WOZ-ontwikkeling opnieuw af"
+                    : "Speel WOZ-waarde ontwikkeling over tijd af (percelen in beeld)"
+                  : isFinished
+                    ? "Speel opnieuw af vanaf de oudste verkoop"
+                    : "Speel alle verkopen af vanaf de eerste transactie tot vandaag"
             }
             className={cn(
               "flex h-full items-center justify-center border-r px-2.5 transition-colors cursor-pointer",
               active || playbackActive
                 ? isPlaying
-                  ? "border-white/15 bg-emerald-500 text-white hover:bg-emerald-400"
-                  : "border-white/15 text-emerald-300 hover:bg-white/10 hover:text-white"
-                : "border-slate-200/80 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800"
+                  ? playback?.mode === "woz"
+                    ? "border-white/15 bg-blue-500 text-white hover:bg-blue-400"
+                    : "border-white/15 bg-emerald-500 text-white hover:bg-emerald-400"
+                  : playback?.mode === "woz"
+                    ? "border-white/15 text-blue-300 hover:bg-white/10 hover:text-white"
+                    : "border-white/15 text-emerald-300 hover:bg-white/10 hover:text-white"
+                : playback?.mode === "woz"
+                  ? "border-slate-200/80 text-blue-700 hover:bg-blue-50 hover:text-blue-800"
+                  : "border-slate-200/80 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800"
             )}
           >
             {isPlaying ? (

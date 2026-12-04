@@ -153,6 +153,7 @@ async function runSchemaAndBehaviorChecks(dbUrl) {
       prisma.billingProfile.findMany({ take: 1 }),
       prisma.invoice.findMany({ take: 1 }),
       prisma.parcel.findMany({ take: 1 }),
+      prisma.parcelWozHistory.findMany({ take: 1 }),
       prisma.parcelPriceHistory.findMany({ take: 1 }),
       prisma.userParcelUnlock.findMany({ take: 1 }),
       prisma.followedParcel.findMany({ take: 1 }),
@@ -268,6 +269,38 @@ async function runSchemaAndBehaviorChecks(dbUrl) {
       null,
       "Ontgrendelde transactiedatum mag NIET verwijderd worden door 0008"
     );
+
+    // Test 0011_parcel_woz_history.sql: meerjarige WOZ-historie + ophaaldatum opslaan & uitlezen
+    await prisma.parcelWozHistory.createMany({
+      data: [
+        {
+          parcelId: unlockedParcel.id,
+          peildatum: new Date("2023-01-01T00:00:00Z"),
+          wozWaardeEuro: 455000,
+          fetchedAt: now,
+        },
+        {
+          parcelId: unlockedParcel.id,
+          peildatum: new Date("2024-01-01T00:00:00Z"),
+          wozWaardeEuro: 478000,
+          fetchedAt: now,
+        },
+        {
+          parcelId: unlockedParcel.id,
+          peildatum: new Date("2025-01-01T00:00:00Z"),
+          wozWaardeEuro: 501000,
+          fetchedAt: now,
+        },
+      ],
+    });
+    const wozRows = await prisma.parcelWozHistory.findMany({
+      where: { parcelId: unlockedParcel.id },
+      orderBy: { peildatum: "asc" },
+    });
+    assert.equal(wozRows.length, 3, "Alle 3 WOZ-peiljaren moeten opgeslagen zijn");
+    assert.equal(wozRows[0].wozWaardeEuro, 455000);
+    assert.equal(wozRows[2].wozWaardeEuro, 501000);
+    assert.ok(wozRows[2].fetchedAt instanceof Date, "WOZ fetchedAt moet opgeslagen zijn");
 
     console.log("[db-test] ✓ Alle schema-, migratie- en rooktests geslaagd!");
   } finally {

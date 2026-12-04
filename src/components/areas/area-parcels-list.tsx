@@ -574,6 +574,7 @@ export function AreaParcelsList({
                               omschrijving={parcel.omschrijving}
                               wozWaardeEuro={parcel.wozWaardeEuro}
                               wozPeildatum={parcel.wozPeildatum}
+                              wozHistory={parcel.wozHistory}
                               wozFetchedAt={parcel.wozFetchedAt}
                               unlockedKoopsomCents={parcel.unlockedKoopsomCents}
                               unlockedTransactiedatum={

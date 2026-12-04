@@ -171,6 +171,10 @@ function reconcileDemoPortfolio(payload: PortfolioPayload): PortfolioPayload {
         omschrijving: existing.omschrijving ?? item.omschrijving,
         wozWaardeEuro: existing.wozWaardeEuro ?? item.wozWaardeEuro,
         wozPeildatum: existing.wozPeildatum ?? item.wozPeildatum,
+        wozHistory:
+          existing.wozHistory && existing.wozHistory.length > 0
+            ? existing.wozHistory
+            : item.wozHistory,
         wozFetchedAt: existing.wozFetchedAt ?? item.wozFetchedAt,
         enrichedAt: existing.enrichedAt ?? item.enrichedAt,
         latestTransactiedatum:
@@ -444,7 +448,9 @@ export function useFollowParcelsMutation() {
               omschrijving: p.omschrijving ?? null,
               wozWaardeEuro: p.wozWaardeEuro ?? null,
               wozPeildatum: p.wozPeildatum ?? null,
-              wozFetchedAt: p.wozWaardeEuro != null ? nowIso : null,
+              wozHistory: p.wozHistory ?? [],
+              wozFetchedAt:
+                p.wozHistory && p.wozHistory.length > 0 ? nowIso : null,
               centroidMercator: p.centroidMercator,
               centroidLngLat: p.centroidLngLat ?? [4.8937, 52.3733],
               unlockedKoopsomCents: null,
@@ -541,6 +547,10 @@ export function useFollowParcelsMutation() {
               omschrijving: item.omschrijving ?? prev?.omschrijving ?? null,
               wozWaardeEuro: item.wozWaardeEuro ?? prev?.wozWaardeEuro ?? null,
               wozPeildatum: item.wozPeildatum ?? prev?.wozPeildatum ?? null,
+              wozHistory:
+                item.wozHistory && item.wozHistory.length > 0
+                  ? item.wozHistory
+                  : (prev?.wozHistory ?? []),
               wozFetchedAt: item.wozFetchedAt ?? prev?.wozFetchedAt ?? null,
               latestTransactiedatum:
                 item.latestTransactiedatum ?? prev?.latestTransactiedatum ?? null,
@@ -773,10 +783,15 @@ export function useBulkUnlockMutation() {
               omschrijving: hit.omschrijving ?? p.omschrijving,
               wozWaardeEuro: hit.wozWaardeEuro ?? p.wozWaardeEuro,
               wozPeildatum: hit.wozPeildatum ?? p.wozPeildatum,
+              wozHistory:
+                hit.wozHistory && hit.wozHistory.length > 0
+                  ? hit.wozHistory
+                  : p.wozHistory,
               wozFetchedAt:
-                hit.wozWaardeEuro != null
+                hit.wozFetchedAt ??
+                (hit.wozWaardeEuro != null
                   ? (p.wozFetchedAt ?? new Date().toISOString())
-                  : p.wozFetchedAt,
+                  : p.wozFetchedAt),
             };
           });
 
@@ -805,8 +820,10 @@ export function useBulkUnlockMutation() {
               omschrijving: hit.omschrijving ?? null,
               wozWaardeEuro: hit.wozWaardeEuro ?? null,
               wozPeildatum: hit.wozPeildatum ?? null,
+              wozHistory: hit.wozHistory ?? [],
               wozFetchedAt:
-                hit.wozWaardeEuro != null ? new Date().toISOString() : null,
+                hit.wozFetchedAt ??
+                (hit.wozWaardeEuro != null ? new Date().toISOString() : null),
               centroidMercator: src?.centroidMercator ?? { x: 544764, y: 6867879 },
               centroidLngLat: src?.centroidLngLat ?? [4.8937, 52.3733],
               unlockedKoopsomCents: hit.koopsomCents,
@@ -915,7 +932,12 @@ export function usePortfolioEnrichmentQueue(
     if (!parcels || parcels.length === 0) return "";
     let count = 0;
     for (const p of parcels) {
-      if (p.wozFetchedAt == null || p.enrichedAt == null) {
+      if (
+        p.wozFetchedAt == null ||
+        p.enrichedAt == null ||
+        (p.wozWaardeEuro != null &&
+          (!p.wozHistory || p.wozHistory.length === 0))
+      ) {
         count++;
       }
     }

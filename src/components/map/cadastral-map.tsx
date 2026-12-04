@@ -114,6 +114,10 @@ interface CadastralMapProps {
   onSelectParcelsBatch?: (parcels: SelectedParcel[], durationMs: number) => void;
   onOneClickUnlockMutation?: (parcel: PortfolioParcelItem) => void;
   onViewportChange?: (bbox: ViewportBBox3857) => void;
+  /** Live kaart-viewport in WGS84 [west, south, east, north] (o.a. voor WOZ-tijdlijn van percelen in beeld) */
+  onViewportBoundsChange?: (bounds: [number, number, number, number]) => void;
+  /** Optionele vaste WOZ-referentiewaarden (over alle peiljaren) om de kleurschaal tijdens afspelen te verankeren */
+  wozScaleReferenceValues?: number[];
 }
 
 interface MarqueeRect {
@@ -191,6 +195,8 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       onSelectParcelsBatch,
       onOneClickUnlockMutation,
       onViewportChange,
+      onViewportBoundsChange,
+      wozScaleReferenceValues,
     },
     ref
   ) {
@@ -264,6 +270,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     }, [activeColorMetric, unlockedPriceMap, overviewPoints, portfolioLookup]);
 
     // Dynamische kleurschaal berekend uit zichtbare waarden in de huidige kaart-viewport
+    // (met vaste meerjarige referentie tijdens WOZ-afspelen zodat waardestijging direct zichtbaar kleurt)
     const dynamicPriceScale = React.useMemo(() => {
       const visibleValues: number[] = [];
       const allPortfolioValues: number[] = [];
@@ -300,17 +307,40 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
         }
       }
 
-      return computeDynamicPriceScale(
+      const liveScale = computeDynamicPriceScale(
         visibleValues,
         allPortfolioValues,
         activeColorMetric
       );
+
+      if (
+        activeColorMetric === "woz" &&
+        wozScaleReferenceValues &&
+        wozScaleReferenceValues.length >= 2
+      ) {
+        const anchored = computeDynamicPriceScale(
+          wozScaleReferenceValues,
+          wozScaleReferenceValues,
+          "woz"
+        );
+        return {
+          ...anchored,
+          medianValue: liveScale.medianValue,
+          medianLabel: liveScale.medianLabel,
+          averageValue: liveScale.averageValue,
+          averageLabel: liveScale.averageLabel,
+          sampleCount: liveScale.sampleCount,
+        };
+      }
+
+      return liveScale;
     }, [
       overviewPoints,
       viewportLngLatBounds,
       activeMetricPriceMap,
       mutationParcels,
       activeColorMetric,
+      wozScaleReferenceValues,
     ]);
 
     const visualState = React.useMemo<ParcelLayerVisualState>(
@@ -346,6 +376,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     const onSelectParcelsBatchRef = React.useRef(onSelectParcelsBatch);
     const onOneClickUnlockMutationRef = React.useRef(onOneClickUnlockMutation);
     const onViewportChangeRef = React.useRef(onViewportChange);
+    const onViewportBoundsChangeRef = React.useRef(onViewportBoundsChange);
 
     visualStateRef.current = visualState;
     activeColorMetricRef.current = activeColorMetric;
@@ -361,6 +392,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     onSelectParcelsBatchRef.current = onSelectParcelsBatch;
     onOneClickUnlockMutationRef.current = onOneClickUnlockMutation;
     onViewportChangeRef.current = onViewportChange;
+    onViewportBoundsChangeRef.current = onViewportBoundsChange;
 
     const [zoom, setZoom] = React.useState<number>(DEFAULT_MAP_VIEW.zoom);
     const [isStyleLoading, setIsStyleLoading] = React.useState<boolean>(true);
@@ -924,12 +956,14 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
           const syncViewportBounds = () => {
             if (disposed || mapRef.current !== map) return;
             const b = map.getBounds();
-            setViewportLngLatBounds([
+            const nextBounds: [number, number, number, number] = [
               b.getWest(),
               b.getSouth(),
               b.getEast(),
               b.getNorth(),
-            ]);
+            ];
+            setViewportLngLatBounds(nextBounds);
+            onViewportBoundsChangeRef.current?.(nextBounds);
           };
 
           map.on("style.load", () => {

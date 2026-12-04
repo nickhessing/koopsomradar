@@ -16,7 +16,7 @@
     "db:migrate:deploy": "node scripts/run-migrations.mjs",
     "db:test-migrations": "node scripts/test-migrations.mjs",
     "db:push": "prisma db push",
-    "verify": "npm run db:validate && npm test && npm run db:test-migrations && npx tsc --noEmit && npm run lint && npm run build",
+    "verify": "npm run db:validate && npm run db:generate && npm test && npm run db:test-migrations && npx tsc --noEmit && npm run lint && npm run build",
     "design:snapshots": "python3 scripts/capture-design-snapshots.py"
   },
   "dependencies": {

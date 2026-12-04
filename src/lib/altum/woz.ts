@@ -1,5 +1,6 @@
 import pLimit from "p-limit";
 import { getAltumMode, parseDutchAddressForAltum } from "@/lib/altum/service";
+import type { WozHistoryPoint } from "@/lib/data/types";
 import { getCachedJson, setCachedJson } from "@/lib/redis";
 
 const ALTUM_BASE_URL =
@@ -20,8 +21,12 @@ export interface AltumWozResult {
   kadastraleAanduiding: string;
   /** Actuele officiële gemeentelijke WOZ-waarde in hele euro's */
   wozWaardeEuro: number | null;
-  /** Waardepeildatum (ISO YYYY-MM-DD, meestal 1 januari voorgaand jaar) */
+  /** Waardepeildatum van de laatste WOZ-waarde (ISO YYYY-MM-DD, meestal 1 januari voorgaand jaar) */
   wozPeildatum: string | null;
+  /** Volledige chronologische reeks WOZ-waarden over tijd (oplopend op peildatum) */
+  wozHistory: WozHistoryPoint[];
+  /** ISO-timestamp waarop de WOZ-waarden zijn opgehaald */
+  fetchedAt: string | null;
   source: "altum_live" | "altum_cache" | "mock" | "unconfigured";
   /** True wanneer Altum HTTP 429/503 teruggaf — niet als definitief leeg opslaan */
   rateLimited?: boolean;
@@ -118,12 +123,17 @@ export function parseWozDateToIso(raw: unknown): string | null {
   return null;
 }
 
-function parseLatestWozFromPayload(payload: unknown): {
+/**
+ * Extraheert de volledige chronologische WOZ-reeks (oplopend op peildatum) én
+ * de meest recente bekende WOZ-waarde uit een Altum `/woz` response.
+ */
+export function parseWozHistoryFromPayload(payload: unknown): {
   wozWaardeEuro: number | null;
   wozPeildatum: string | null;
+  wozHistory: WozHistoryPoint[];
 } {
   if (!payload || typeof payload !== "object") {
-    return { wozWaardeEuro: null, wozPeildatum: null };
+    return { wozWaardeEuro: null, wozPeildatum: null, wozHistory: [] };
   }
   const root = payload as Record<string, unknown>;
   const output = (root.Output ?? root.output ?? root) as Record<string, unknown>;
@@ -132,44 +142,92 @@ function parseLatestWozFromPayload(payload: unknown): {
     | undefined;
 
   if (!Array.isArray(list) || list.length === 0) {
-    return { wozWaardeEuro: null, wozPeildatum: null };
+    return { wozWaardeEuro: null, wozPeildatum: null, wozHistory: [] };
   }
 
-  const parsed = list
-    .map((entry) => {
-      const peildatum = parseWozDateToIso(entry.Date ?? entry.date);
-      const rawVal = entry.Value ?? entry.value;
-      const numeric =
-        typeof rawVal === "number"
-          ? rawVal
-          : rawVal != null
-            ? Number(String(rawVal).replace(/[^\d.]/g, ""))
-            : NaN;
-      return {
-        peildatum,
-        euro: Number.isFinite(numeric) && numeric > 1000 ? Math.round(numeric) : null,
-      };
-    })
-    .filter((e) => e.euro != null)
-    .sort((a, b) => (b.peildatum ?? "").localeCompare(a.peildatum ?? ""));
-
-  const latest = parsed[0];
-  if (!latest || latest.euro == null) {
-    return { wozWaardeEuro: null, wozPeildatum: null };
+  const byDate = new Map<string, number>();
+  for (const entry of list) {
+    const peildatum = parseWozDateToIso(entry.Date ?? entry.date);
+    if (!peildatum) continue;
+    const rawVal = entry.Value ?? entry.value;
+    const numeric =
+      typeof rawVal === "number"
+        ? rawVal
+        : rawVal != null
+          ? Number(String(rawVal).replace(/[^\d.]/g, ""))
+          : NaN;
+    if (Number.isFinite(numeric) && numeric > 1000) {
+      byDate.set(peildatum, Math.round(numeric));
+    }
   }
+
+  const wozHistory: WozHistoryPoint[] = Array.from(byDate.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([peildatum, waardeEuro]) => ({ peildatum, waardeEuro }));
+
+  if (wozHistory.length === 0) {
+    return { wozWaardeEuro: null, wozPeildatum: null, wozHistory: [] };
+  }
+
+  const latest = wozHistory[wozHistory.length - 1];
   return {
-    wozWaardeEuro: latest.euro,
+    wozWaardeEuro: latest.waardeEuro,
     wozPeildatum: latest.peildatum,
+    wozHistory,
   };
 }
 
-function generateMockWozResult(code: string): AltumWozResult {
+/**
+ * Realistische Nederlandse WOZ-indexreeks (2016 t/m 2025) voor demo-/mock-modus
+ * zodat ook zonder live API-key de historische WOZ-ontwikkeling op de kaart werkt.
+ */
+const MOCK_WOZ_YEAR_FACTORS: Array<{ year: number; factor: number }> = [
+  { year: 2016, factor: 0.56 },
+  { year: 2017, factor: 0.60 },
+  { year: 2018, factor: 0.65 },
+  { year: 2019, factor: 0.71 },
+  { year: 2020, factor: 0.76 },
+  { year: 2021, factor: 0.83 },
+  { year: 2022, factor: 0.92 },
+  { year: 2023, factor: 0.95 },
+  { year: 2024, factor: 0.97 },
+  { year: 2025, factor: 1.0 },
+];
+
+export function generateMockWozHistory(
+  code: string,
+  latestEuroOverride?: number
+): WozHistoryPoint[] {
   const h = deterministicHash(`woz:${code}`);
-  const euro = 285_000 + (h % 140) * 5_000;
+  const latestEuro = latestEuroOverride ?? 285_000 + (h % 140) * 5_000;
+  // Lichte perceel-specifieke groei-variatie (-3% .. +3%) voor natuurlijke spreiding
+  const drift = (((h >> 8) % 7) - 3) * 0.008;
+  return MOCK_WOZ_YEAR_FACTORS.map(({ year, factor }, idx) => {
+    const progress = idx / (MOCK_WOZ_YEAR_FACTORS.length - 1);
+    const adjustedFactor =
+      idx === MOCK_WOZ_YEAR_FACTORS.length - 1
+        ? 1
+        : Math.max(0.45, Math.min(0.99, factor + drift * (1 - progress)));
+    const rounded = Math.max(
+      100_000,
+      Math.round((latestEuro * adjustedFactor) / 1000) * 1000
+    );
+    return {
+      peildatum: `${year}-01-01`,
+      waardeEuro: rounded,
+    };
+  });
+}
+
+function generateMockWozResult(code: string): AltumWozResult {
+  const wozHistory = generateMockWozHistory(code);
+  const latest = wozHistory[wozHistory.length - 1];
   return {
     kadastraleAanduiding: code,
-    wozWaardeEuro: euro,
-    wozPeildatum: "2025-01-01",
+    wozWaardeEuro: latest.waardeEuro,
+    wozPeildatum: latest.peildatum,
+    wozHistory,
+    fetchedAt: new Date().toISOString(),
     source: "mock",
   };
 }
@@ -211,6 +269,8 @@ async function fetchLiveAltumWoz(
       kadastraleAanduiding: code,
       wozWaardeEuro: null,
       wozPeildatum: null,
+      wozHistory: [],
+      fetchedAt: null,
       source: "unconfigured",
     };
   }
@@ -225,6 +285,8 @@ async function fetchLiveAltumWoz(
       kadastraleAanduiding: code,
       wozWaardeEuro: null,
       wozPeildatum: null,
+      wozHistory: [],
+      fetchedAt: new Date().toISOString(),
       source: "altum_live",
     };
   }
@@ -239,6 +301,8 @@ async function fetchLiveAltumWoz(
         kadastraleAanduiding: code,
         wozWaardeEuro: null,
         wozPeildatum: null,
+        wozHistory: [],
+        fetchedAt: null,
         source: "altum_live",
         rateLimited: true,
       };
@@ -278,6 +342,8 @@ async function fetchLiveAltumWoz(
           kadastraleAanduiding: code,
           wozWaardeEuro: null,
           wozPeildatum: null,
+          wozHistory: [],
+          fetchedAt: null,
           source: "altum_live",
           rateLimited: true,
           retryAfterMs: attempt.retryAfterMs,
@@ -308,6 +374,8 @@ async function fetchLiveAltumWoz(
           kadastraleAanduiding: code,
           wozWaardeEuro: null,
           wozPeildatum: null,
+          wozHistory: [],
+          fetchedAt: null,
           source: "altum_live",
           rateLimited: true,
           retryAfterMs: attempt.retryAfterMs,
@@ -318,11 +386,14 @@ async function fetchLiveAltumWoz(
       }
     }
 
-    const { wozWaardeEuro, wozPeildatum } = parseLatestWozFromPayload(payload);
+    const { wozWaardeEuro, wozPeildatum, wozHistory } =
+      parseWozHistoryFromPayload(payload);
     return {
       kadastraleAanduiding: code,
       wozWaardeEuro,
       wozPeildatum,
+      wozHistory,
+      fetchedAt: new Date().toISOString(),
       source: "altum_live",
     };
   } catch {
@@ -330,6 +401,8 @@ async function fetchLiveAltumWoz(
       kadastraleAanduiding: code,
       wozWaardeEuro: null,
       wozPeildatum: null,
+      wozHistory: [],
+      fetchedAt: null,
       source: "altum_live",
       rateLimited: true,
       retryAfterMs: 2500,
@@ -355,6 +428,8 @@ export async function probeAltumWozLive(
   ok: boolean;
   wozWaardeEuro?: number | null;
   wozPeildatum?: string | null;
+  historyCount?: number;
+  earliestPeildatum?: string | null;
   error?: string;
 }> {
   const mode = getAltumMode();
@@ -384,13 +459,15 @@ export async function probeAltumWozLive(
     });
 
     const data = await res.json().catch(() => null);
-    const parsed = parseLatestWozFromPayload(data);
+    const parsed = parseWozHistoryFromPayload(data);
     return {
       mode,
       httpStatus: res.status,
       ok: res.ok,
       wozWaardeEuro: parsed.wozWaardeEuro,
       wozPeildatum: parsed.wozPeildatum,
+      historyCount: parsed.wozHistory.length,
+      earliestPeildatum: parsed.wozHistory[0]?.peildatum ?? null,
     };
   } catch (err) {
     return {
@@ -407,8 +484,9 @@ export const AltumWozService = {
   getMode: getAltumMode,
 
   /**
-   * Haalt de officiële gemeentelijke WOZ-waarde op voor één woning via Altum AI `/woz`.
-   * Wordt alleen aangeroepen wanneer een woning gevolgd of gekocht wordt, en centraal opgeslagen.
+   * Haalt de volledige historische WOZ-reeks op voor één woning via Altum AI `/woz`.
+   * Wordt uitsluitend aangeroepen wanneer een woning gevolgd of gekocht wordt, en
+   * centraal opgeslagen in zowel PostgreSQL (`parcel_woz_history`) als Redis.
    */
   async lookup(
     input: AltumWozInput,
@@ -422,6 +500,8 @@ export const AltumWozService = {
         kadastraleAanduiding: code,
         wozWaardeEuro: null,
         wozPeildatum: null,
+        wozHistory: [],
+        fetchedAt: null,
         source: "unconfigured",
       };
     }
@@ -431,11 +511,13 @@ export const AltumWozService = {
       return local;
     }
 
-    const cacheKey = `cache:altum:woz:v1:${mode}:${code}`;
+    // v2 cache-sleutel bevat volledige historische `wozHistory` + `fetchedAt`
+    const cacheKey = `cache:altum:woz:v2:${mode}:${code}`;
     const cached = await getCachedJson<AltumWozResult>(cacheKey);
-    if (cached) {
+    if (cached && Array.isArray(cached.wozHistory)) {
       const hit: AltumWozResult = {
         ...cached,
+        fetchedAt: cached.fetchedAt ?? new Date().toISOString(),
         source: mode === "live" ? "altum_cache" : "mock",
       };
       localWozCache.set(code, hit);
@@ -485,6 +567,8 @@ export const AltumWozService = {
               kadastraleAanduiding: code,
               wozWaardeEuro: null,
               wozPeildatum: null,
+              wozHistory: [],
+              fetchedAt: null,
               source: "altum_live",
               rateLimited: true,
               retryAfterMs: circuitBrokenRetryMs,

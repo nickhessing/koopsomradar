@@ -121,6 +121,7 @@ model Parcel {
   lastCheckedAt              DateTime? @map("last_checked_at") @db.Timestamptz(6)
 
   priceHistory    ParcelPriceHistory[]
+  wozHistory      ParcelWozHistory[]
   userUnlocks     UserParcelUnlock[]
   followedParcels FollowedParcel[]
   notifications   Notification[]
@@ -130,6 +131,21 @@ model Parcel {
   @@index([enrichedAt], map: "idx_parcels_enriched_at")
   @@index([wozFetchedAt], map: "idx_parcels_woz_fetched_at")
   @@map("parcels")
+}
+
+model ParcelWozHistory {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  parcelId      String   @map("parcel_id") @db.Uuid
+  peildatum     DateTime @db.Date
+  wozWaardeEuro Int      @map("woz_waarde_euro")
+  source        String   @default("altum")
+  fetchedAt     DateTime @default(now()) @map("fetched_at") @db.Timestamptz(6)
+
+  parcel Parcel @relation(fields: [parcelId], references: [id], onDelete: Cascade)
+
+  @@unique([parcelId, peildatum], map: "uq_parcel_woz_history_parcel_peildatum")
+  @@index([parcelId, peildatum], map: "idx_parcel_woz_history_parcel_peildatum")
+  @@map("parcel_woz_history")
 }
 
 model ParcelPriceHistory {

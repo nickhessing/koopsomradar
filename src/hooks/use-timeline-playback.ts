@@ -3,15 +3,20 @@
 import * as React from "react";
 import {
   buildPlaybackFrames,
+  buildWozPlaybackFrames,
   DEFAULT_PERIOD_FILTER,
   type PeriodFilterValue,
   type TimelinePlaybackEvent,
+  type WozPlaybackFrameSummary,
+  type WozValuePoint,
 } from "@/lib/period-filter";
 
 export type PlaybackStatus = "idle" | "playing" | "paused" | "finished";
 export type PlaybackSpeed = 1 | 2 | 4;
+export type PlaybackMode = "transactions" | "woz";
 
 export interface TimelinePlaybackState {
+  mode: PlaybackMode;
   status: PlaybackStatus;
   speed: PlaybackSpeed;
   canPlay: boolean;
@@ -21,10 +26,21 @@ export interface TimelinePlaybackState {
   progress: number;
   visibleEventsCount: number;
   totalEventsCount: number;
-  /** Percelen die in het huidige of meest recente pop-moment zijn verschenen */
+  /** Percelen die in het huidige of meest recente pop-moment zijn verschenen (transactiemodus) */
   recentPoppedEvents: TimelinePlaybackEvent[];
-  /** Genormaliseerde posities (0..1) van alle verkopen op de scrubber */
-  eventMarkers: Array<{ date: string; progress: number; isMutation?: boolean }>;
+  /** Live samenvatting van het huidige WOZ-peiljaar voor percelen in beeld (WOZ-modus) */
+  activeWozSummary: WozPlaybackFrameSummary | null;
+  /** Huidige stap-index (1-based) in WOZ-modus */
+  currentStepNumber: number;
+  /** Totaal aantal peiljaren in WOZ-modus */
+  totalStepsCount: number;
+  /** Genormaliseerde posities (0..1) van alle verkopen of WOZ-peiljaren op de scrubber */
+  eventMarkers: Array<{
+    date: string;
+    progress: number;
+    isMutation?: boolean;
+    label?: string;
+  }>;
   play: () => void;
   pause: () => void;
   togglePlay: () => void;
@@ -36,17 +52,68 @@ export interface TimelinePlaybackState {
 
 const SPEED_CYCLE: PlaybackSpeed[] = [1, 2, 4];
 
+interface UnifiedFrame {
+  dateIso: string;
+  progress: number;
+  baseDwellMs: number;
+  poppedEvents: TimelinePlaybackEvent[];
+  wozSummary: WozPlaybackFrameSummary | null;
+}
+
 /**
- * Bestuurt het chronologisch afspelen van perceelverkopen van de oudste
- * transactiedatum tot vandaag, met adaptief tempo en pop-in events.
+ * Bestuurt het chronologisch afspelen op de tijdlijn:
+ * - Transactie-modus (`mode === "transactions"`): speelt verkopen af van oudste transactie t/m vandaag.
+ * - WOZ-modus (`mode === "woz"`): speelt de WOZ-waarde ontwikkeling per peiljaar af voor
+ *   uitsluitend de gevolgde/gekochte percelen die op dat moment in de kaart-viewport zichtbaar zijn.
  */
 export function useTimelinePlayback(params: {
+  mode?: PlaybackMode;
   events: TimelinePlaybackEvent[];
+  wozParcelsInViewport?: Array<{
+    wozWaardeEuro?: number | null;
+    wozPeildatum?: string | null;
+    wozHistory?: WozValuePoint[] | null;
+  }>;
   onPeriodChange: (next: PeriodFilterValue) => void;
 }): TimelinePlaybackState {
-  const { events, onPeriodChange } = params;
+  const { mode = "transactions", events, wozParcelsInViewport = [], onPeriodChange } =
+    params;
 
-  const timeline = React.useMemo(() => buildPlaybackFrames(events), [events]);
+  const timeline = React.useMemo<{
+    startDate: string | null;
+    endDate: string;
+    events: TimelinePlaybackEvent[];
+    frames: UnifiedFrame[];
+  }>(() => {
+    if (mode === "woz") {
+      const woz = buildWozPlaybackFrames(wozParcelsInViewport);
+      return {
+        startDate: woz.startDate,
+        endDate: woz.endDate,
+        events: [],
+        frames: woz.frames.map((f) => ({
+          dateIso: f.dateIso,
+          progress: f.progress,
+          baseDwellMs: f.baseDwellMs,
+          poppedEvents: [],
+          wozSummary: f.summary,
+        })),
+      };
+    }
+    const tx = buildPlaybackFrames(events);
+    return {
+      startDate: tx.startDate,
+      endDate: tx.endDate,
+      events: tx.events,
+      frames: tx.frames.map((f) => ({
+        dateIso: f.dateIso,
+        progress: f.progress,
+        baseDwellMs: f.baseDwellMs,
+        poppedEvents: f.poppedEvents,
+        wozSummary: null,
+      })),
+    };
+  }, [mode, events, wozParcelsInViewport]);
 
   const [status, setStatus] = React.useState<PlaybackStatus>("idle");
   const [speed, setSpeed] = React.useState<PlaybackSpeed>(1);
@@ -65,6 +132,17 @@ export function useTimelinePlayback(params: {
     timelineRef.current = timeline;
   }, [timeline]);
 
+  // Stop lopende playback netjes wanneer de gebruiker wisselt tussen transacties en WOZ
+  const prevModeRef = React.useRef<PlaybackMode>(mode);
+  React.useEffect(() => {
+    if (prevModeRef.current !== mode) {
+      prevModeRef.current = mode;
+      setStatus("idle");
+      setFrameIndex(0);
+      setLastPoppedEvents([]);
+    }
+  }, [mode]);
+
   const safeFrameIndex =
     timeline.frames.length > 0
       ? Math.min(frameIndex, timeline.frames.length - 1)
@@ -74,24 +152,21 @@ export function useTimelinePlayback(params: {
       ? timeline.frames[safeFrameIndex]
       : null;
 
-  const applyFrame = React.useCallback(
-    (idx: number) => {
-      const tl = timelineRef.current;
-      if (tl.frames.length === 0 || !tl.startDate) return;
-      const clamped = Math.max(0, Math.min(tl.frames.length - 1, idx));
-      const frame = tl.frames[clamped];
-      setFrameIndex(clamped);
-      if (frame.poppedEvents.length > 0) {
-        setLastPoppedEvents(frame.poppedEvents);
-      }
-      onPeriodChangeRef.current({
-        preset: "custom",
-        from: tl.startDate,
-        to: frame.dateIso,
-      });
-    },
-    []
-  );
+  const applyFrame = React.useCallback((idx: number) => {
+    const tl = timelineRef.current;
+    if (tl.frames.length === 0 || !tl.startDate) return;
+    const clamped = Math.max(0, Math.min(tl.frames.length - 1, idx));
+    const frame = tl.frames[clamped];
+    setFrameIndex(clamped);
+    if (frame.poppedEvents.length > 0) {
+      setLastPoppedEvents(frame.poppedEvents);
+    }
+    onPeriodChangeRef.current({
+      preset: "custom",
+      from: tl.startDate,
+      to: frame.dateIso,
+    });
+  }, []);
 
   // Timer-loop tijdens `status === "playing"`
   React.useEffect(() => {
@@ -134,7 +209,6 @@ export function useTimelinePlayback(params: {
       return;
     }
 
-    // Start vanaf het begin (oudste transactie)
     setLastPoppedEvents([]);
     applyFrame(0);
     setStatus("playing");
@@ -182,7 +256,6 @@ export function useTimelinePlayback(params: {
       if (tl.frames.length === 0 || !tl.startDate) return;
       const clampedRatio = Math.max(0, Math.min(1, ratio));
 
-      // Zoek dichtstbijzijnde frame op basis van progress
       let bestIdx = 0;
       let bestDiff = Infinity;
       for (let i = 0; i < tl.frames.length; i++) {
@@ -193,33 +266,48 @@ export function useTimelinePlayback(params: {
         }
       }
 
-      // Toon het meest recente pop-event t/m het gekozen punt
-      let latestPop: TimelinePlaybackEvent[] = [];
-      for (let i = bestIdx; i >= 0; i--) {
-        if (tl.frames[i].poppedEvents.length > 0) {
-          latestPop = tl.frames[i].poppedEvents;
-          break;
+      if (mode === "transactions") {
+        let latestPop: TimelinePlaybackEvent[] = [];
+        for (let i = bestIdx; i >= 0; i--) {
+          if (tl.frames[i].poppedEvents.length > 0) {
+            latestPop = tl.frames[i].poppedEvents;
+            break;
+          }
         }
+        setLastPoppedEvents(latestPop);
       }
-      setLastPoppedEvents(latestPop);
       applyFrame(bestIdx);
       setStatus((prev) => (prev === "idle" ? "paused" : prev));
     },
-    [applyFrame]
+    [applyFrame, mode]
   );
 
   const visibleEventsCount = React.useMemo(() => {
+    if (mode === "woz") {
+      return activeFrame?.wozSummary?.parcelCount ?? 0;
+    }
     if (!activeFrame) return timeline.events.length;
     let count = 0;
     for (const ev of timeline.events) {
       if (ev.date <= activeFrame.dateIso) count++;
     }
     return count;
-  }, [activeFrame, timeline.events]);
+  }, [mode, activeFrame, timeline.events]);
 
   const eventMarkers = React.useMemo(() => {
-    const markers: Array<{ date: string; progress: number; isMutation?: boolean }> =
-      [];
+    if (mode === "woz") {
+      return timeline.frames.map((f) => ({
+        date: f.dateIso,
+        progress: f.progress,
+        label: f.dateIso.slice(0, 4),
+      }));
+    }
+    const markers: Array<{
+      date: string;
+      progress: number;
+      isMutation?: boolean;
+      label?: string;
+    }> = [];
     for (const f of timeline.frames) {
       if (f.poppedEvents.length > 0) {
         markers.push({
@@ -230,19 +318,28 @@ export function useTimelinePlayback(params: {
       }
     }
     return markers;
-  }, [timeline.frames]);
+  }, [mode, timeline.frames]);
 
   return {
+    mode,
     status,
     speed,
-    canPlay: timeline.events.length > 0,
+    canPlay:
+      mode === "woz"
+        ? timeline.frames.length > 0
+        : timeline.events.length > 0,
     startDate: timeline.startDate,
     endDate: timeline.endDate,
     currentDate: activeFrame?.dateIso ?? null,
     progress: activeFrame?.progress ?? 0,
     visibleEventsCount,
-    totalEventsCount: timeline.events.length,
-    recentPoppedEvents: status === "idle" ? [] : lastPoppedEvents,
+    totalEventsCount:
+      mode === "woz" ? timeline.frames.length : timeline.events.length,
+    recentPoppedEvents:
+      mode === "transactions" && status !== "idle" ? lastPoppedEvents : [],
+    activeWozSummary: mode === "woz" ? (activeFrame?.wozSummary ?? null) : null,
+    currentStepNumber: status === "idle" ? 0 : safeFrameIndex + 1,
+    totalStepsCount: timeline.frames.length,
     eventMarkers,
     play,
     pause,

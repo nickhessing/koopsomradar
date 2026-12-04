@@ -19,7 +19,13 @@ export async function GET() {
     // grotere aantallen worden door de client-batchwachtrij (`/api/parcels/enrich-batch`)
     // rustig en met voortgangsindicator verwerkt.
     const candidatesForBackfill = parcels
-      .filter((p) => p.wozFetchedAt == null || p.omschrijving == null)
+      .filter(
+        (p) =>
+          p.wozFetchedAt == null ||
+          p.omschrijving == null ||
+          (p.wozWaardeEuro != null &&
+            (!p.wozHistory || p.wozHistory.length === 0))
+      )
       .slice(0, 8);
 
     if (candidatesForBackfill.length > 0) {

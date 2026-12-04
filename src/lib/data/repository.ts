@@ -6,6 +6,7 @@ import {
   AltumTransactionService,
   isLegacyMockTransactionDate,
 } from "@/lib/altum/service";
+import { generateMockWozHistory } from "@/lib/altum/woz";
 import { KadasterService } from "@/lib/kadaster/service";
 import {
   buildParcelSummaryText,
@@ -26,6 +27,7 @@ import {
   type SubscriptionTier,
   type UserAccountSummary,
   type ViewportBBox3857,
+  type WozHistoryPoint,
 } from "./types";
 
 export class AppError extends Error {
@@ -111,6 +113,7 @@ interface RawPortfolioRow {
   omschrijving: string | null;
   woz_waarde_euro: number | null;
   woz_peildatum: Date | string | null;
+  woz_history_json?: unknown;
   woz_fetched_at: Date | string | null;
   enriched_at: Date | string | null;
   last_checked_at: Date | string | null;
@@ -142,6 +145,7 @@ interface RawSharedEnrichmentRow {
   omschrijving: string | null;
   woz_waarde_euro: number | null;
   woz_peildatum: Date | string | null;
+  woz_history_json?: unknown;
   woz_fetched_at: Date | string | null;
   latest_transactiedatum: Date | string | null;
   has_verified_unlock: boolean;
@@ -161,6 +165,34 @@ function toIsoDateTime(val: Date | string | null | undefined): string | null {
   return String(val);
 }
 
+function parseWozHistoryJson(raw: unknown): WozHistoryPoint[] {
+  if (!raw) return [];
+  const parsed =
+    typeof raw === "string"
+      ? (() => {
+          try {
+            return JSON.parse(raw) as unknown;
+          } catch {
+            return [];
+          }
+        })()
+      : raw;
+  if (!Array.isArray(parsed)) return [];
+  const byDate = new Map<string, number>();
+  for (const item of parsed) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const peildatum = toIsoDate(rec.peildatum as Date | string | null | undefined);
+    const val = Number(rec.waardeEuro ?? rec.woz_waarde_euro);
+    if (peildatum && Number.isFinite(val) && val > 0) {
+      byDate.set(peildatum, Math.round(val));
+    }
+  }
+  return Array.from(byDate.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([peildatum, waardeEuro]) => ({ peildatum, waardeEuro }));
+}
+
 function mapRawRowToItem(row: RawPortfolioRow): PortfolioParcelItem {
   const x = Number(row.cx_3857);
   const y = Number(row.cy_3857);
@@ -178,6 +210,15 @@ function mapRawRowToItem(row: RawPortfolioRow): PortfolioParcelItem {
   const omschrijving = isLegacyMock
     ? stripSaleDateSentence(row.omschrijving)
     : row.omschrijving;
+  const wozHistory = parseWozHistoryJson(row.woz_history_json);
+  const latestHistoryPoint =
+    wozHistory.length > 0 ? wozHistory[wozHistory.length - 1] : null;
+  const wozWaardeEuro =
+    row.woz_waarde_euro != null
+      ? Number(row.woz_waarde_euro)
+      : (latestHistoryPoint?.waardeEuro ?? null);
+  const wozPeildatum =
+    toIsoDate(row.woz_peildatum) ?? latestHistoryPoint?.peildatum ?? null;
 
   return {
     parcelId: row.parcel_id,
@@ -198,9 +239,9 @@ function mapRawRowToItem(row: RawPortfolioRow): PortfolioParcelItem {
     energielabel: row.energielabel,
     energielabelGeldigTot: toIsoDate(row.energielabel_geldig_tot),
     omschrijving,
-    wozWaardeEuro:
-      row.woz_waarde_euro != null ? Number(row.woz_waarde_euro) : null,
-    wozPeildatum: toIsoDate(row.woz_peildatum),
+    wozWaardeEuro,
+    wozPeildatum,
+    wozHistory,
     wozFetchedAt: toIsoDateTime(row.woz_fetched_at),
     enrichedAt: toIsoDateTime(row.enriched_at),
     centroidMercator: { x, y },
@@ -239,8 +280,19 @@ class PrismaPostGisRepository implements PortfolioRepository {
         ADD COLUMN IF NOT EXISTS woz_fetched_at TIMESTAMPTZ,
         ADD COLUMN IF NOT EXISTS enriched_at TIMESTAMPTZ
       `;
+      await prisma.$executeRaw`
+        CREATE TABLE IF NOT EXISTS parcel_woz_history (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          parcel_id UUID NOT NULL REFERENCES parcels(id) ON DELETE CASCADE,
+          peildatum DATE NOT NULL,
+          woz_waarde_euro INTEGER NOT NULL CHECK (woz_waarde_euro > 0),
+          source TEXT NOT NULL DEFAULT 'altum',
+          fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          CONSTRAINT uq_parcel_woz_history_parcel_peildatum UNIQUE (parcel_id, peildatum)
+        )
+      `;
     } catch {
-      // Kolommen bestaan mogelijk al of DB-rol heeft beperkte DDL-rechten
+      // Kolommen/tabel bestaan mogelijk al of DB-rol heeft beperkte DDL-rechten
     } finally {
       enrichmentColumnsEnsured = true;
     }
@@ -310,6 +362,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.omschrijving,
         p.woz_waarde_euro,
         p.woz_peildatum,
+        woz_hist.items AS woz_history_json,
         p.woz_fetched_at,
         p.latest_transactiedatum,
         EXISTS (
@@ -318,6 +371,20 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.enriched_at,
         p.last_checked_at
       FROM parcels p
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(
+          json_agg(
+            json_build_object(
+              'peildatum', to_char(wh.peildatum, 'YYYY-MM-DD'),
+              'waardeEuro', wh.woz_waarde_euro
+            )
+            ORDER BY wh.peildatum ASC
+          ),
+          '[]'::json
+        ) AS items
+        FROM parcel_woz_history wh
+        WHERE wh.parcel_id = p.id
+      ) woz_hist ON true
       WHERE UPPER(p.kadastrale_aanduiding) = ANY(${normalized}::text[])
     `;
 
@@ -344,6 +411,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
         wozWaardeEuro:
           r.woz_waarde_euro != null ? Number(r.woz_waarde_euro) : null,
         wozPeildatum: toIsoDate(r.woz_peildatum),
+        wozHistory: parseWozHistoryJson(r.woz_history_json),
         wozFetchedAt: toIsoDateTime(r.woz_fetched_at),
         latestTransactiedatum: toIsoDate(r.latest_transactiedatum),
         hasVerifiedUnlock: Boolean(r.has_verified_unlock),
@@ -523,6 +591,69 @@ class PrismaPostGisRepository implements PortfolioRepository {
     const standardItems = toWrite.filter((i) => !i.pingCheckedLive);
     await runBulkUpsert(livePingItems, true);
     await runBulkUpsert(standardItems, false);
+
+    // Sla de volledige historische WOZ-reeks in één bulk UNNEST-query op in `parcel_woz_history`
+    const historyCodes: string[] = [];
+    const historyDates: string[] = [];
+    const historyValues: number[] = [];
+    const historyFetchedAts: string[] = [];
+    const nowIso = new Date().toISOString();
+
+    for (const item of toWrite) {
+      const points =
+        item.wozHistory && item.wozHistory.length > 0
+          ? item.wozHistory
+          : item.wozWaardeEuro != null &&
+              item.wozWaardeEuro > 0 &&
+              item.wozPeildatum
+            ? [{ peildatum: item.wozPeildatum, waardeEuro: item.wozWaardeEuro }]
+            : [];
+      if (points.length === 0) continue;
+      const fetchedIso = item.wozFetchedAt ?? nowIso;
+      for (const pt of points) {
+        if (!pt.peildatum || !Number.isFinite(pt.waardeEuro) || pt.waardeEuro <= 0) {
+          continue;
+        }
+        historyCodes.push(item.kadastraleAanduiding.trim().toUpperCase());
+        historyDates.push(pt.peildatum.slice(0, 10));
+        historyValues.push(Math.round(pt.waardeEuro));
+        historyFetchedAts.push(fetchedIso);
+      }
+    }
+
+    if (historyCodes.length > 0) {
+      await prisma.$executeRaw`
+        INSERT INTO parcel_woz_history (
+          parcel_id,
+          peildatum,
+          woz_waarde_euro,
+          source,
+          fetched_at
+        )
+        SELECT
+          p.id,
+          u.peildatum::date,
+          u.woz_waarde_euro,
+          'altum',
+          u.fetched_at::timestamptz
+        FROM UNNEST(
+          ${historyCodes}::text[],
+          ${historyDates}::text[],
+          ${historyValues}::int[],
+          ${historyFetchedAts}::text[]
+        ) AS u(
+          kadastrale_aanduiding,
+          peildatum,
+          woz_waarde_euro,
+          fetched_at
+        )
+        JOIN parcels p
+          ON UPPER(p.kadastrale_aanduiding) = u.kadastrale_aanduiding
+        ON CONFLICT (parcel_id, peildatum) DO UPDATE SET
+          woz_waarde_euro = EXCLUDED.woz_waarde_euro,
+          fetched_at = EXCLUDED.fetched_at
+      `;
+    }
   }
 
   async followParcels(
@@ -825,6 +956,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.omschrijving,
         p.woz_waarde_euro,
         p.woz_peildatum,
+        woz_hist.items AS woz_history_json,
         p.woz_fetched_at,
         p.enriched_at,
         p.last_checked_at,
@@ -849,6 +981,20 @@ class PrismaPostGisRepository implements PortfolioRepository {
         ORDER BY pph.rechtensituatie_datum DESC
         LIMIT 1
       ) unlocked ON true
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(
+          json_agg(
+            json_build_object(
+              'peildatum', to_char(wh.peildatum, 'YYYY-MM-DD'),
+              'waardeEuro', wh.woz_waarde_euro
+            )
+            ORDER BY wh.peildatum ASC
+          ),
+          '[]'::json
+        ) AS items
+        FROM parcel_woz_history wh
+        WHERE wh.parcel_id = p.id
+      ) woz_hist ON true
       WHERE fp.user_id = ${userId}::uuid
         AND p.centroid_x BETWEEN ${bbox.minX} AND ${bbox.maxX}
         AND p.centroid_y BETWEEN ${bbox.minY} AND ${bbox.maxY}
@@ -878,6 +1024,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.omschrijving,
         p.woz_waarde_euro,
         p.woz_peildatum,
+        woz_hist.items AS woz_history_json,
         p.woz_fetched_at,
         p.enriched_at,
         p.last_checked_at,
@@ -903,6 +1050,20 @@ class PrismaPostGisRepository implements PortfolioRepository {
         ORDER BY pph.rechtensituatie_datum DESC
         LIMIT 1
       ) unlocked ON true
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(
+          json_agg(
+            json_build_object(
+              'peildatum', to_char(wh.peildatum, 'YYYY-MM-DD'),
+              'waardeEuro', wh.woz_waarde_euro
+            )
+            ORDER BY wh.peildatum ASC
+          ),
+          '[]'::json
+        ) AS items
+        FROM parcel_woz_history wh
+        WHERE wh.parcel_id = p.id
+      ) woz_hist ON true
       WHERE fp.id IS NOT NULL OR unlocked.koopsom IS NOT NULL
       ORDER BY COALESCE(fp.has_unread_mutation, false) DESC, COALESCE(fp.created_at, unlocked.unlocked_at) DESC
     `;
@@ -936,7 +1097,17 @@ class PrismaPostGisRepository implements PortfolioRepository {
                 )
               )
               AND UPPER(p.kadastrale_aanduiding) = ANY(${filterCodes}::text[])
-              AND (p.woz_fetched_at IS NULL OR p.enriched_at IS NULL OR p.omschrijving IS NULL)
+              AND (
+                p.woz_fetched_at IS NULL
+                OR p.enriched_at IS NULL
+                OR p.omschrijving IS NULL
+                OR (
+                  p.woz_waarde_euro IS NOT NULL
+                  AND NOT EXISTS (
+                    SELECT 1 FROM parcel_woz_history wh WHERE wh.parcel_id = p.id
+                  )
+                )
+              )
           `
         : prisma.$queryRaw<{ cnt: bigint }[]>`
             SELECT COUNT(*)::bigint AS cnt
@@ -950,7 +1121,17 @@ class PrismaPostGisRepository implements PortfolioRepository {
                   WHERE upu.user_id = ${userId}::uuid AND upu.parcel_id = p.id
                 )
               )
-              AND (p.woz_fetched_at IS NULL OR p.enriched_at IS NULL OR p.omschrijving IS NULL)
+              AND (
+                p.woz_fetched_at IS NULL
+                OR p.enriched_at IS NULL
+                OR p.omschrijving IS NULL
+                OR (
+                  p.woz_waarde_euro IS NOT NULL
+                  AND NOT EXISTS (
+                    SELECT 1 FROM parcel_woz_history wh WHERE wh.parcel_id = p.id
+                  )
+                )
+              )
           `,
       hasFilter
         ? prisma.$queryRaw<RawPortfolioRow[]>`
@@ -971,6 +1152,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
               p.omschrijving,
               p.woz_waarde_euro,
               p.woz_peildatum,
+              woz_hist.items AS woz_history_json,
               p.woz_fetched_at,
               p.enriched_at,
               p.last_checked_at,
@@ -996,9 +1178,33 @@ class PrismaPostGisRepository implements PortfolioRepository {
               ORDER BY pph.rechtensituatie_datum DESC
               LIMIT 1
             ) unlocked ON true
+            LEFT JOIN LATERAL (
+              SELECT COALESCE(
+                json_agg(
+                  json_build_object(
+                    'peildatum', to_char(wh.peildatum, 'YYYY-MM-DD'),
+                    'waardeEuro', wh.woz_waarde_euro
+                  )
+                  ORDER BY wh.peildatum ASC
+                ),
+                '[]'::json
+              ) AS items
+              FROM parcel_woz_history wh
+              WHERE wh.parcel_id = p.id
+            ) woz_hist ON true
             WHERE (fp.id IS NOT NULL OR unlocked.koopsom IS NOT NULL)
               AND UPPER(p.kadastrale_aanduiding) = ANY(${filterCodes}::text[])
-              AND (p.woz_fetched_at IS NULL OR p.enriched_at IS NULL OR p.omschrijving IS NULL)
+              AND (
+                p.woz_fetched_at IS NULL
+                OR p.enriched_at IS NULL
+                OR p.omschrijving IS NULL
+                OR (
+                  p.woz_waarde_euro IS NOT NULL
+                  AND NOT EXISTS (
+                    SELECT 1 FROM parcel_woz_history wh WHERE wh.parcel_id = p.id
+                  )
+                )
+              )
             ORDER BY COALESCE(fp.created_at, unlocked.unlocked_at) DESC
             LIMIT ${take}
           `
@@ -1020,6 +1226,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
               p.omschrijving,
               p.woz_waarde_euro,
               p.woz_peildatum,
+              woz_hist.items AS woz_history_json,
               p.woz_fetched_at,
               p.enriched_at,
               p.last_checked_at,
@@ -1045,8 +1252,32 @@ class PrismaPostGisRepository implements PortfolioRepository {
               ORDER BY pph.rechtensituatie_datum DESC
               LIMIT 1
             ) unlocked ON true
+            LEFT JOIN LATERAL (
+              SELECT COALESCE(
+                json_agg(
+                  json_build_object(
+                    'peildatum', to_char(wh.peildatum, 'YYYY-MM-DD'),
+                    'waardeEuro', wh.woz_waarde_euro
+                  )
+                  ORDER BY wh.peildatum ASC
+                ),
+                '[]'::json
+              ) AS items
+              FROM parcel_woz_history wh
+              WHERE wh.parcel_id = p.id
+            ) woz_hist ON true
             WHERE (fp.id IS NOT NULL OR unlocked.koopsom IS NOT NULL)
-              AND (p.woz_fetched_at IS NULL OR p.enriched_at IS NULL OR p.omschrijving IS NULL)
+              AND (
+                p.woz_fetched_at IS NULL
+                OR p.enriched_at IS NULL
+                OR p.omschrijving IS NULL
+                OR (
+                  p.woz_waarde_euro IS NOT NULL
+                  AND NOT EXISTS (
+                    SELECT 1 FROM parcel_woz_history wh WHERE wh.parcel_id = p.id
+                  )
+                )
+              )
             ORDER BY COALESCE(fp.created_at, unlocked.unlocked_at) DESC
             LIMIT ${take}
           `,
@@ -1082,6 +1313,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.omschrijving,
         p.woz_waarde_euro,
         p.woz_peildatum,
+        woz_hist.items AS woz_history_json,
         p.woz_fetched_at,
         p.enriched_at,
         p.last_checked_at,
@@ -1107,6 +1339,20 @@ class PrismaPostGisRepository implements PortfolioRepository {
         ORDER BY pph.rechtensituatie_datum DESC
         LIMIT 1
       ) unlocked ON true
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(
+          json_agg(
+            json_build_object(
+              'peildatum', to_char(wh.peildatum, 'YYYY-MM-DD'),
+              'waardeEuro', wh.woz_waarde_euro
+            )
+            ORDER BY wh.peildatum ASC
+          ),
+          '[]'::json
+        ) AS items
+        FROM parcel_woz_history wh
+        WHERE wh.parcel_id = p.id
+      ) woz_hist ON true
       WHERE p.kadastrale_aanduiding = ANY(${codes}::text[])
     `;
     return rows.map(mapRawRowToItem);
@@ -1229,6 +1475,73 @@ class PrismaPostGisRepository implements PortfolioRepository {
       }
     });
 
+    // Sla ook de volledige WOZ-historie van de ontgrendelde percelen centraal op in `parcel_woz_history`
+    const unlockHistoryCodes: string[] = [];
+    const unlockHistoryDates: string[] = [];
+    const unlockHistoryValues: number[] = [];
+    const unlockHistoryFetchedAts: string[] = [];
+    const unlockNowIso = new Date().toISOString();
+    for (const item of deduped) {
+      const enriched = enrichedMap.get(item.kadastraleAanduiding.toUpperCase());
+      if (!enriched || enriched.fromDatabaseCache) continue;
+      const points =
+        enriched.wozHistory && enriched.wozHistory.length > 0
+          ? enriched.wozHistory
+          : enriched.wozWaardeEuro != null &&
+              enriched.wozWaardeEuro > 0 &&
+              enriched.wozPeildatum
+            ? [
+                {
+                  peildatum: enriched.wozPeildatum,
+                  waardeEuro: enriched.wozWaardeEuro,
+                },
+              ]
+            : [];
+      const fetchedIso = enriched.wozFetchedAt ?? unlockNowIso;
+      for (const pt of points) {
+        if (!pt.peildatum || !Number.isFinite(pt.waardeEuro) || pt.waardeEuro <= 0) {
+          continue;
+        }
+        unlockHistoryCodes.push(item.kadastraleAanduiding.trim().toUpperCase());
+        unlockHistoryDates.push(pt.peildatum.slice(0, 10));
+        unlockHistoryValues.push(Math.round(pt.waardeEuro));
+        unlockHistoryFetchedAts.push(fetchedIso);
+      }
+    }
+    if (unlockHistoryCodes.length > 0) {
+      await prisma.$executeRaw`
+        INSERT INTO parcel_woz_history (
+          parcel_id,
+          peildatum,
+          woz_waarde_euro,
+          source,
+          fetched_at
+        )
+        SELECT
+          p.id,
+          u.peildatum::date,
+          u.woz_waarde_euro,
+          'altum',
+          u.fetched_at::timestamptz
+        FROM UNNEST(
+          ${unlockHistoryCodes}::text[],
+          ${unlockHistoryDates}::text[],
+          ${unlockHistoryValues}::int[],
+          ${unlockHistoryFetchedAts}::text[]
+        ) AS u(
+          kadastrale_aanduiding,
+          peildatum,
+          woz_waarde_euro,
+          fetched_at
+        )
+        JOIN parcels p
+          ON UPPER(p.kadastrale_aanduiding) = u.kadastrale_aanduiding
+        ON CONFLICT (parcel_id, peildatum) DO UPDATE SET
+          woz_waarde_euro = EXCLUDED.woz_waarde_euro,
+          fetched_at = EXCLUDED.fetched_at
+      `;
+    }
+
     // Stap 1: Eén SQL-query controleert per perceel:
     // - of de gebruiker de nieuwste koopsom al heeft ontgrendeld (en geen ongelezen mutatie heeft)
     // - of er al een recente `parcel_price_history` in de database staat
@@ -1248,6 +1561,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
       omschrijving: string | null;
       woz_waarde_euro: number | null;
       woz_peildatum: Date | string | null;
+      woz_history_json?: unknown;
+      woz_fetched_at: Date | string | null;
       has_unread_mutation: boolean;
       user_unlocked_price_id: string | null;
       user_unlocked_koopsom: bigint | null;
@@ -1276,6 +1591,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.omschrijving,
         p.woz_waarde_euro,
         p.woz_peildatum,
+        woz_hist.items AS woz_history_json,
+        p.woz_fetched_at,
         COALESCE(fp.has_unread_mutation, false) AS has_unread_mutation,
         uu.price_history_id::text AS user_unlocked_price_id,
         uu.koopsom AS user_unlocked_koopsom,
@@ -1303,6 +1620,20 @@ class PrismaPostGisRepository implements PortfolioRepository {
         ORDER BY pph.rechtensituatie_datum DESC
         LIMIT 1
       ) latest ON true
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(
+          json_agg(
+            json_build_object(
+              'peildatum', to_char(wh.peildatum, 'YYYY-MM-DD'),
+              'waardeEuro', wh.woz_waarde_euro
+            )
+            ORDER BY wh.peildatum ASC
+          ),
+          '[]'::json
+        ) AS items
+        FROM parcel_woz_history wh
+        WHERE wh.parcel_id = p.id
+      ) woz_hist ON true
       WHERE p.kadastrale_aanduiding = ANY(${codes}::text[])
     `;
 
@@ -1400,11 +1731,15 @@ class PrismaPostGisRepository implements PortfolioRepository {
       omschrijving: row.omschrijving,
       wozWaardeEuro: row.woz_waarde_euro != null ? Number(row.woz_waarde_euro) : null,
       wozPeildatum: toIsoDate(row.woz_peildatum),
+      wozHistory: parseWozHistoryJson(row.woz_history_json),
+      wozFetchedAt: toIsoDateTime(row.woz_fetched_at),
     }));
 
     const fetchedOutcomes = await Promise.all(
       needCreditRows.map((row) =>
         limit(async (): Promise<BulkUnlockItemResult> => {
+          const rowWozHistory = parseWozHistoryJson(row.woz_history_json);
+          const rowWozFetchedAt = toIsoDateTime(row.woz_fetched_at);
           try {
             // Als er al een gecachete `parcel_price_history` is en geen mutatie-alert -> direct koppelen
             if (row.cached_price_id && !row.has_unread_mutation) {
@@ -1440,6 +1775,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
                 wozWaardeEuro:
                   row.woz_waarde_euro != null ? Number(row.woz_waarde_euro) : null,
                 wozPeildatum: toIsoDate(row.woz_peildatum),
+                wozHistory: rowWozHistory,
+                wozFetchedAt: rowWozFetchedAt,
               };
             }
 
@@ -1530,6 +1867,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
               wozWaardeEuro:
                 row.woz_waarde_euro != null ? Number(row.woz_waarde_euro) : null,
               wozPeildatum: toIsoDate(row.woz_peildatum),
+              wozHistory: rowWozHistory,
+              wozFetchedAt: rowWozFetchedAt,
             };
           } catch (err) {
             return {
@@ -1550,6 +1889,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
               wozWaardeEuro:
                 row.woz_waarde_euro != null ? Number(row.woz_waarde_euro) : null,
               wozPeildatum: toIsoDate(row.woz_peildatum),
+              wozHistory: rowWozHistory,
+              wozFetchedAt: rowWozFetchedAt,
               error: (err as Error).message,
             };
           }
@@ -1652,6 +1993,7 @@ interface DemoParcelRecord {
   omschrijving: string | null;
   wozWaardeEuro: number | null;
   wozPeildatum: string | null;
+  wozHistory: WozHistoryPoint[];
   wozFetchedAt: string | null;
   enrichedAt: string | null;
   lastCheckedAt: string | null;
@@ -1874,6 +2216,7 @@ function createSeededDemoStore(): DemoStore {
       omschrijving,
       wozWaardeEuro: s.wozWaardeEuro,
       wozPeildatum: s.wozPeildatum,
+      wozHistory: generateMockWozHistory(s.code, s.wozWaardeEuro),
       wozFetchedAt: nowIso,
       enrichedAt: nowIso,
       lastCheckedAt: nowIso,
@@ -1961,6 +2304,7 @@ class InMemoryDemoRepository implements PortfolioRepository {
       omschrijving: parcel.omschrijving,
       wozWaardeEuro: parcel.wozWaardeEuro,
       wozPeildatum: parcel.wozPeildatum,
+      wozHistory: parcel.wozHistory,
       wozFetchedAt: parcel.wozFetchedAt,
       enrichedAt: parcel.enrichedAt,
       centroidMercator: parcel.centroidMercator,
@@ -2006,6 +2350,7 @@ class InMemoryDemoRepository implements PortfolioRepository {
         omschrijving: rec.omschrijving,
         wozWaardeEuro: rec.wozWaardeEuro,
         wozPeildatum: rec.wozPeildatum,
+        wozHistory: rec.wozHistory,
         wozFetchedAt: rec.wozFetchedAt,
         latestTransactiedatum: rec.latestTransactiedatum,
         hasVerifiedUnlock: rec.latestKoopsomCents != null,
@@ -2029,6 +2374,10 @@ class InMemoryDemoRepository implements PortfolioRepository {
       if (item.fromDatabaseCache) continue;
       const code = item.kadastraleAanduiding.trim().toUpperCase();
       const existing = store.parcelsByCode.get(code);
+      const nextHistory =
+        item.wozHistory && item.wozHistory.length > 0
+          ? item.wozHistory
+          : (existing?.wozHistory ?? []);
       if (!existing) {
         store.parcelsByCode.set(code, {
           id: crypto.randomUUID(),
@@ -2047,6 +2396,7 @@ class InMemoryDemoRepository implements PortfolioRepository {
           omschrijving: item.omschrijving,
           wozWaardeEuro: item.wozWaardeEuro,
           wozPeildatum: item.wozPeildatum,
+          wozHistory: nextHistory,
           wozFetchedAt: item.wozFetchedAt,
           enrichedAt: item.enrichedAt,
           lastCheckedAt: item.lastCheckedAt,
@@ -2075,6 +2425,9 @@ class InMemoryDemoRepository implements PortfolioRepository {
         existing.omschrijving = item.omschrijving ?? existing.omschrijving;
         existing.wozWaardeEuro = item.wozWaardeEuro ?? existing.wozWaardeEuro;
         existing.wozPeildatum = item.wozPeildatum ?? existing.wozPeildatum;
+        if (nextHistory.length > 0) {
+          existing.wozHistory = nextHistory;
+        }
         existing.wozFetchedAt = item.wozFetchedAt ?? existing.wozFetchedAt;
         existing.enrichedAt = item.enrichedAt ?? existing.enrichedAt;
         existing.latestTransactiedatum =
@@ -2180,7 +2533,9 @@ class InMemoryDemoRepository implements PortfolioRepository {
           omschrijving: summary,
           wozWaardeEuro: input.wozWaardeEuro ?? null,
           wozPeildatum: input.wozPeildatum ?? null,
-          wozFetchedAt: input.wozWaardeEuro != null ? nowIso : null,
+          wozHistory: input.wozHistory ?? [],
+          wozFetchedAt:
+            input.wozHistory && input.wozHistory.length > 0 ? nowIso : null,
           enrichedAt: hasClientEnrichment ? nowIso : null,
           lastCheckedAt: input.latestTransactiedatum ? nowIso : null,
           centroidMercator: input.centroidMercator,
@@ -2209,6 +2564,9 @@ class InMemoryDemoRepository implements PortfolioRepository {
         record.omschrijving = input.omschrijving ?? record.omschrijving;
         record.wozWaardeEuro = input.wozWaardeEuro ?? record.wozWaardeEuro;
         record.wozPeildatum = input.wozPeildatum ?? record.wozPeildatum;
+        if (input.wozHistory && input.wozHistory.length > 0) {
+          record.wozHistory = input.wozHistory;
+        }
         record.latestTransactiedatum =
           input.latestTransactiedatum ?? record.latestTransactiedatum;
       }
@@ -2298,7 +2656,9 @@ class InMemoryDemoRepository implements PortfolioRepository {
       return (
         item.wozFetchedAt == null ||
         item.enrichedAt == null ||
-        item.omschrijving == null
+        item.omschrijving == null ||
+        (item.wozWaardeEuro != null &&
+          (!item.wozHistory || item.wozHistory.length === 0))
       );
     });
 
@@ -2409,6 +2769,7 @@ class InMemoryDemoRepository implements PortfolioRepository {
           omschrijving: enriched?.omschrijving ?? null,
           wozWaardeEuro: enriched?.wozWaardeEuro ?? null,
           wozPeildatum: enriched?.wozPeildatum ?? null,
+          wozHistory: enriched?.wozHistory ?? [],
           wozFetchedAt: enriched?.wozFetchedAt ?? null,
           enrichedAt: enriched?.enrichedAt ?? null,
           lastCheckedAt: enriched?.lastCheckedAt ?? null,
@@ -2442,6 +2803,8 @@ class InMemoryDemoRepository implements PortfolioRepository {
           omschrijving: record.omschrijving,
           wozWaardeEuro: record.wozWaardeEuro,
           wozPeildatum: record.wozPeildatum,
+          wozHistory: record.wozHistory,
+          wozFetchedAt: record.wozFetchedAt,
         });
       } else {
         needCharge.push(item);
@@ -2510,6 +2873,8 @@ class InMemoryDemoRepository implements PortfolioRepository {
                 omschrijving: record.omschrijving,
                 wozWaardeEuro: record.wozWaardeEuro,
                 wozPeildatum: record.wozPeildatum,
+                wozHistory: record.wozHistory,
+                wozFetchedAt: record.wozFetchedAt,
               };
             }
 
@@ -2567,6 +2932,8 @@ class InMemoryDemoRepository implements PortfolioRepository {
               omschrijving: record.omschrijving,
               wozWaardeEuro: record.wozWaardeEuro,
               wozPeildatum: record.wozPeildatum,
+              wozHistory: record.wozHistory,
+              wozFetchedAt: record.wozFetchedAt,
             };
           } catch (err) {
             return {
@@ -2586,6 +2953,8 @@ class InMemoryDemoRepository implements PortfolioRepository {
               omschrijving: record.omschrijving,
               wozWaardeEuro: record.wozWaardeEuro,
               wozPeildatum: record.wozPeildatum,
+              wozHistory: record.wozHistory,
+              wozFetchedAt: record.wozFetchedAt,
               error: (err as Error).message,
             };
           }

@@ -30,6 +30,13 @@ export interface UserAccountSummary {
   kadasterMode: "mock" | "live";
 }
 
+export interface WozHistoryPoint {
+  /** Waardepeildatum (ISO YYYY-MM-DD, meestal YYYY-01-01) */
+  peildatum: string;
+  /** Officiële gemeentelijke WOZ-waarde in hele euro's */
+  waardeEuro: number;
+}
+
 export interface PortfolioParcelItem {
   parcelId: string;
   kadastraleAanduiding: string;
@@ -56,9 +63,11 @@ export interface PortfolioParcelItem {
   omschrijving?: string | null;
   /** Officiële gemeentelijke WOZ-waarde in hele euro's (opgehaald bij volgen of kopen) */
   wozWaardeEuro?: number | null;
-  /** Waardepeildatum van de WOZ-waarde (ISO YYYY-MM-DD) */
+  /** Waardepeildatum van de laatste WOZ-waarde (ISO YYYY-MM-DD) */
   wozPeildatum?: string | null;
-  /** Tijdstip waarop WOZ gecontroleerd is (null = nog in wachtrij voor batch-ophaling) */
+  /** Volledige chronologische WOZ-reeks (oplopend op peildatum) voor tijdfilter & afspelen */
+  wozHistory?: WozHistoryPoint[];
+  /** Tijdstip waarop WOZ-waarden zijn opgehaald (null = nog in wachtrij voor batch-ophaling) */
   wozFetchedAt?: string | null;
   /** Tijdstip laatste centrale database-verrijking */
   enrichedAt?: string | null;
@@ -99,6 +108,7 @@ export interface FollowParcelInput {
   omschrijving?: string | null;
   wozWaardeEuro?: number | null;
   wozPeildatum?: string | null;
+  wozHistory?: WozHistoryPoint[];
   latestTransactiedatum?: string | null;
   centroidMercator: { x: number; y: number };
   centroidLngLat?: [number, number];
@@ -133,6 +143,8 @@ export interface BulkUnlockItemResult {
   omschrijving?: string | null;
   wozWaardeEuro?: number | null;
   wozPeildatum?: string | null;
+  wozHistory?: WozHistoryPoint[];
+  wozFetchedAt?: string | null;
   error?: string;
 }
 

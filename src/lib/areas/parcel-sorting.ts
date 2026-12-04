@@ -40,6 +40,7 @@ export interface PrioritizedAreaParcel {
   omschrijving?: string | null;
   wozWaardeEuro?: number | null;
   wozPeildatum?: string | null;
+  wozHistory?: Array<{ peildatum: string; waardeEuro: number }>;
   wozFetchedAt?: string | null;
   centroidLngLat: [number, number];
   tier: AreaParcelTier;
@@ -268,6 +269,7 @@ export function buildPrioritizedAreaParcels(params: {
       omschrijving: p.omschrijving ?? null,
       wozWaardeEuro: ephem?.wozWaardeEuro ?? p.wozWaardeEuro ?? null,
       wozPeildatum: ephem?.wozPeildatum ?? p.wozPeildatum ?? null,
+      wozHistory: p.wozHistory,
       wozFetchedAt: p.wozFetchedAt ?? null,
       centroidLngLat: p.centroidLngLat,
       tier: classify({ unlockedKoopsomCents, hasUnreadMutation }),
@@ -326,6 +328,7 @@ export function buildPrioritizedAreaParcels(params: {
         ephem?.wozWaardeEuro ?? existingPortfolio?.wozWaardeEuro ?? null,
       wozPeildatum:
         ephem?.wozPeildatum ?? existingPortfolio?.wozPeildatum ?? null,
+      wozHistory: existingPortfolio?.wozHistory,
       wozFetchedAt: existingPortfolio?.wozFetchedAt ?? null,
       centroidLngLat: d.centroidLngLat,
       tier: classify({ unlockedKoopsomCents, hasUnreadMutation }),

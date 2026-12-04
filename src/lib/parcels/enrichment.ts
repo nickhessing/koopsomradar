@@ -3,6 +3,7 @@ import {
   isLegacyMockTransactionDate,
 } from "@/lib/altum/service";
 import { AltumWozService } from "@/lib/altum/woz";
+import type { WozHistoryPoint } from "@/lib/data/types";
 import { EpOnlineService } from "@/lib/ep-online/service";
 import { enrichParcelsSurfaceAreasBatch } from "@/lib/pdok/surface-area";
 import { buildParcelSummaryText, stripSaleDateSentence } from "./summary";
@@ -32,6 +33,7 @@ export interface CachedParcelEnrichmentRecord {
   omschrijving: string | null;
   wozWaardeEuro?: number | null;
   wozPeildatum?: string | null;
+  wozHistory?: WozHistoryPoint[];
   wozFetchedAt?: string | null;
   latestTransactiedatum: string | null;
   /** True wanneer het perceel een geverifieerde ontgrendeling in parcel_price_history heeft */
@@ -67,6 +69,7 @@ export interface EnrichedParcelData {
   omschrijving: string | null;
   wozWaardeEuro: number | null;
   wozPeildatum: string | null;
+  wozHistory: WozHistoryPoint[];
   wozFetchedAt: string | null;
   /** True wanneer Altum WOZ tijdelijk een rate-limit (429) teruggaf */
   wozRateLimited?: boolean;
@@ -89,17 +92,17 @@ function isFreshIso(iso: string | null | undefined, maxAgeMs: number): boolean {
 
 /**
  * Database-first perceelverrijking gedeeld over alle gebruikers:
- * 1. Controleert eerst `existingByCode` uit onze eigen database (`parcels`).
- * 2. Alleen percelen waarvan kenmerken (BAG/EP-Online), transactiedatum of (bij volgen/kopen)
- *    WOZ-waarde ontbreken of verlopen zijn worden eenmalig opgehaald bij de officiële bronnen.
- * 3. Levert complete resultaten terug om direct centraal in `parcels` op te slaan.
+ * 1. Controleert eerst `existingByCode` uit onze eigen database (`parcels` + `parcel_woz_history`).
+ * 2. Alleen percelen waarvan kenmerken (BAG/EP-Online), transactiedatum of (uitsluitend bij volgen/kopen)
+ *    WOZ-historie ontbreken of verlopen zijn worden eenmalig opgehaald bij de officiële bronnen.
+ * 3. Levert complete resultaten terug om direct centraal op te slaan.
  */
 export async function enrichParcelsDatabaseFirst(
   inputs: ParcelEnrichmentInput[],
   existingByCode: Map<string, CachedParcelEnrichmentRecord>,
   options?: {
     includeTransactionPing?: boolean;
-    /** Haal officiële WOZ-waarde op (aanzetten bij volgen of kopen van woningen) */
+    /** Haal officiële WOZ-historie op (uitsluitend aanzetten bij volgen of kopen van percelen) */
     includeWoz?: boolean;
     signal?: AbortSignal;
   }
@@ -144,10 +147,14 @@ export async function enrichParcelsDatabaseFirst(
       (Boolean(cached) &&
         !legacyMockDateDetected &&
         isFreshIso(cached!.lastCheckedAt, TX_PING_FRESHNESS_MS));
+    const hasCachedHistoryIfValued =
+      cached?.wozWaardeEuro == null ||
+      (Array.isArray(cached.wozHistory) && cached.wozHistory.length > 0);
     const hasFreshWoz =
       !includeWoz ||
       (Boolean(cached) &&
-        isFreshIso(cached!.wozFetchedAt, WOZ_FRESHNESS_MS));
+        isFreshIso(cached!.wozFetchedAt, WOZ_FRESHNESS_MS) &&
+        hasCachedHistoryIfValued);
 
     if (hasFreshStatic && hasFreshPing && hasFreshWoz && cached) {
       result.set(code, {
@@ -169,6 +176,7 @@ export async function enrichParcelsDatabaseFirst(
         omschrijving: cached.omschrijving,
         wozWaardeEuro: cached.wozWaardeEuro ?? null,
         wozPeildatum: cached.wozPeildatum ?? null,
+        wozHistory: cached.wozHistory ?? [],
         wozFetchedAt: cached.wozFetchedAt ?? null,
         latestTransactiedatum: cached.latestTransactiedatum,
         enrichedAt: cached.enrichedAt ?? nowIso,
@@ -320,6 +328,10 @@ export async function enrichParcelsDatabaseFirst(
       woz?.wozWaardeEuro ?? cached?.wozWaardeEuro ?? null;
     const wozPeildatum =
       woz?.wozPeildatum ?? cached?.wozPeildatum ?? null;
+    const wozHistory =
+      woz && woz.wozHistory.length > 0
+        ? woz.wozHistory
+        : (cached?.wozHistory ?? []);
 
     // Bij een verse live ping op een niet-ontgrendeld perceel nemen we de echte live uitkomst
     // (ook als die null is), zodat oude mock-datums zoals 16 jun 2024 nooit blijven hangen.
@@ -380,9 +392,10 @@ export async function enrichParcelsDatabaseFirst(
       omschrijving,
       wozWaardeEuro,
       wozPeildatum,
+      wozHistory,
       wozFetchedAt:
         woz && woz.source !== "unconfigured" && !woz.rateLimited
-          ? nowIso
+          ? (woz.fetchedAt ?? nowIso)
           : (cached?.wozFetchedAt ?? null),
       wozRateLimited: Boolean(woz?.rateLimited),
       wozRetryAfterMs: woz?.retryAfterMs,
