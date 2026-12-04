@@ -6,6 +6,11 @@ import type {
   StyleSpecification,
 } from "maplibre-gl";
 import { lngLatToWebMercator } from "@/lib/utils";
+import {
+  extractPreparedPolygons,
+  isParcelBuiltWithPand,
+  type PreparedPolygon,
+} from "./parcel-selectability";
 import type { SelectedParcel } from "./types";
 
 export type BasemapMode = "brt" | "luchtfoto";
@@ -36,6 +41,7 @@ export const BRK_LAYER_IDS = {
   PERCEEL_FILL: "brk-perceel-fill",
   PERCEEL_MUTATION_PULSE: "brk-perceel-mutation-pulse",
   PERCEEL_SPOTLIGHT_GLOW: "brk-perceel-spotlight-glow",
+  PAND_FILL: "brk-pand-fill",
   PAND_LINE: "brk-pand-line",
   GRENS_VOORLOPIG: "brk-grens-voorlopig",
   GRENS_DEFINITIEF: "brk-grens-definitief",
@@ -844,6 +850,22 @@ export function ensureBrkCadastralLayers(
       paint: {
         "fill-color": isAerial ? "#e9d5ff" : "#c084fc",
         "fill-opacity": 0,
+      },
+    });
+  }
+
+  // Onzichtbare BAG-pand vullaag zodat MapLibre alle bebouwingspolygonen in de
+  // vector-tegels indexeert voor 0ms onderscheid tussen bebouwde percelen en straten/water/bermen.
+  if (!map.getLayer(BRK_LAYER_IDS.PAND_FILL)) {
+    map.addLayer({
+      id: BRK_LAYER_IDS.PAND_FILL,
+      type: "fill",
+      source: BRK_SOURCE_ID,
+      "source-layer": "pand",
+      minzoom: MIN_PARCEL_INTERACTION_ZOOM,
+      paint: {
+        "fill-color": "#0f172a",
+        "fill-opacity": 0.001,
       },
     });
   }
@@ -1685,6 +1707,142 @@ export function parseBrkParcelFeature(
     centroidLngLat,
     centroidMercator,
     selectedAt: Date.now(),
+  };
+}
+
+export interface ViewportParcelSelectabilityIndex {
+  isParcelSelectable: (
+    feature: MapGeoJSONFeature,
+    parsed: SelectedParcel
+  ) => boolean;
+  invalidate: () => void;
+}
+
+function extractAanduidingFromProps(
+  props: Record<string, unknown> | undefined
+): string | null {
+  if (!props) return null;
+  const akrCode = String(props.akr_kadastrale_gemeente_code_waarde ?? "").trim();
+  const sectie = String(props.sectie ?? "").trim();
+  const perceelnummerRaw = props.perceelnummer;
+  const perceelnummer =
+    typeof perceelnummerRaw === "number"
+      ? perceelnummerRaw
+      : Number.parseInt(String(perceelnummerRaw ?? ""), 10);
+  if (!akrCode || !sectie || Number.isNaN(perceelnummer)) return null;
+  return `${akrCode}-${sectie}-${perceelnummer}`;
+}
+
+/**
+ * Bouwt een luie, per-viewport gecachete spatial index op de geladen PDOK BRK
+ * vector tiles (`pand` vs. `perceel`). Maakt in ~0ms onderscheid tussen
+ * bebouwde/verhandelbare percelen (woningen, bedrijfspanden, garages) en
+ * openbare infrastructuur (straten, stoepen, watergangen, parken, bermen).
+ */
+export function createViewportParcelSelectabilityIndex(
+  map: MapLibreMap
+): ViewportParcelSelectabilityIndex {
+  let preparedPands: PreparedPolygon[] | null = null;
+  let parcelPolysByCode: Map<string, PreparedPolygon[]> | null = null;
+  const verdictCache = new Map<string, boolean>();
+
+  const ensureBuilt = () => {
+    if (preparedPands !== null && parcelPolysByCode !== null) return;
+
+    const pands: PreparedPolygon[] = [];
+    const byCode = new Map<string, PreparedPolygon[]>();
+
+    try {
+      type QueryableFeature = {
+        geometry?: { type: string; coordinates?: unknown } | null;
+        properties?: Record<string, unknown> | null;
+      };
+      let pandFeatures: QueryableFeature[] = [];
+      if (map.getSource(BRK_SOURCE_ID)) {
+        pandFeatures = map.querySourceFeatures(BRK_SOURCE_ID, {
+          sourceLayer: "pand",
+        });
+      }
+      if (pandFeatures.length === 0 && map.getLayer(BRK_LAYER_IDS.PAND_FILL)) {
+        pandFeatures = map.queryRenderedFeatures({
+          layers: [BRK_LAYER_IDS.PAND_FILL],
+        });
+      }
+      for (const f of pandFeatures) {
+        const polys = extractPreparedPolygons(f.geometry);
+        for (const poly of polys) {
+          pands.push(poly);
+        }
+      }
+
+      let perceelFeatures: QueryableFeature[] = [];
+      if (map.getSource(BRK_SOURCE_ID)) {
+        perceelFeatures = map.querySourceFeatures(BRK_SOURCE_ID, {
+          sourceLayer: "perceel",
+        });
+      }
+      if (
+        perceelFeatures.length === 0 &&
+        map.getLayer(BRK_LAYER_IDS.PERCEEL_FILL)
+      ) {
+        perceelFeatures = map.queryRenderedFeatures({
+          layers: [BRK_LAYER_IDS.PERCEEL_FILL],
+        });
+      }
+      for (const f of perceelFeatures) {
+        const code = extractAanduidingFromProps(
+          (f.properties ?? undefined) as Record<string, unknown> | undefined
+        );
+        if (!code) continue;
+        const polys = extractPreparedPolygons(f.geometry);
+        if (polys.length === 0) continue;
+        const existing = byCode.get(code);
+        if (existing) {
+          for (const poly of polys) existing.push(poly);
+        } else {
+          byCode.set(code, polys);
+        }
+      }
+    } catch {
+      // Kaartstijl nog niet klaar; blijf veilig zonder crash
+    }
+
+    preparedPands = pands;
+    parcelPolysByCode = byCode;
+  };
+
+  return {
+    invalidate() {
+      preparedPands = null;
+      parcelPolysByCode = null;
+      verdictCache.clear();
+    },
+    isParcelSelectable(feature, parsed) {
+      const code = parsed.kadastraleAanduiding;
+      const cached = verdictCache.get(code);
+      if (cached !== undefined) return cached;
+
+      ensureBuilt();
+      const pands = preparedPands ?? [];
+      if (pands.length === 0) {
+        verdictCache.set(code, false);
+        return false;
+      }
+
+      const combinedPolys = parcelPolysByCode?.get(code);
+      const parcelPolys =
+        combinedPolys && combinedPolys.length > 0
+          ? combinedPolys
+          : extractPreparedPolygons(feature.geometry);
+
+      const selectable = isParcelBuiltWithPand(
+        parcelPolys,
+        pands,
+        parsed.oppervlakte
+      );
+      verdictCache.set(code, selectable);
+      return selectable;
+    },
   };
 }
 

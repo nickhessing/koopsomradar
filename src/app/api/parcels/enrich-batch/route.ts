@@ -7,6 +7,7 @@ export const maxDuration = 60;
 
 const EnrichBatchBodySchema = z.object({
   codes: z.array(z.string().trim().min(3).max(64)).max(500).optional(),
+  excludeCodes: z.array(z.string().trim().min(3).max(64)).max(500).optional(),
   limit: z.number().int().min(1).max(20).optional(),
 });
 
@@ -33,6 +34,7 @@ export async function POST(request: NextRequest) {
     const userId = await getCurrentUserId();
     const result = await enrichPendingPortfolioBatch(userId, {
       codes: parsed.data.codes,
+      excludeCodes: parsed.data.excludeCodes,
       limit: parsed.data.limit ?? 12,
       signal: request.signal,
     });

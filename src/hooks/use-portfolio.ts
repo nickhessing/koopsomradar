@@ -866,10 +866,19 @@ export interface PortfolioEnrichmentProgress {
 interface EnrichBatchResponse {
   processedCount: number;
   wozFoundCount: number;
+  totalPendingBefore: number;
   remainingCount: number;
   rateLimited: boolean;
   retryAfterMs: number;
   updatedParcels: PortfolioParcelItem[];
+}
+
+function needsParcelEnrichment(p: PortfolioParcelItem): boolean {
+  return (
+    p.wozFetchedAt == null ||
+    p.enrichedAt == null ||
+    (p.wozWaardeEuro != null && (!p.wozHistory || p.wozHistory.length === 0))
+  );
 }
 
 function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
@@ -920,6 +929,8 @@ function waitUntilTabVisible(signal: AbortSignal): Promise<void> {
  *
  * - Detecteert automatisch gevolgde/gekochte percelen zonder `wozFetchedAt` (of `enrichedAt`).
  * - Verwerkt in kalme, sequentiële batches van 12 via `POST /api/parcels/enrich-batch` (0 parallelle storm).
+ * - Houdt een stabiele, niet-verschuivende sessieteller aan (`sessionTotal` wordt eenmalig verankerd,
+ *   `completedCount` loopt uitsluitend monotoon op o.b.v. `remainingCount`).
  * - Respecteert HTTP 429 backoff (`retryAfterMs`), pauzeert automatisch bij verborgen tabblad en
  *   werkt de kaart + portefeuilleregel live na elke batch bij zodat WOZ-waarden direct opkomen.
  */
@@ -928,23 +939,16 @@ export function usePortfolioEnrichmentQueue(
 ): PortfolioEnrichmentProgress {
   const queryClient = useQueryClient();
 
-  const pendingCodesKey = React.useMemo(() => {
-    if (!parcels || parcels.length === 0) return "";
+  const initialPendingCount = React.useMemo(() => {
+    if (!parcels || parcels.length === 0) return 0;
     let count = 0;
     for (const p of parcels) {
-      if (
-        p.wozFetchedAt == null ||
-        p.enrichedAt == null ||
-        (p.wozWaardeEuro != null &&
-          (!p.wozHistory || p.wozHistory.length === 0))
-      ) {
+      if (needsParcelEnrichment(p)) {
         count++;
       }
     }
-    return count > 0 ? String(count) : "";
+    return count;
   }, [parcels]);
-
-  const initialPendingCount = pendingCodesKey ? Number(pendingCodesKey) : 0;
 
   const [progress, setProgress] = React.useState<PortfolioEnrichmentProgress>({
     isEnriching: false,
@@ -977,21 +981,17 @@ export function usePortfolioEnrichmentQueue(
 
     const runQueue = async () => {
       let sessionTotal = initialPendingCount;
-      let sessionCompleted = 0;
+      let totalLocked = false;
+      let completedCount = 0;
       let consecutiveErrors = 0;
+      let stalledBatches = 0;
+      let previousRemaining = Number.POSITIVE_INFINITY;
       let stoppedWithFailure = false;
+      const skippedCodes = new Set<string>();
       const MAX_BATCHES = 50; // Dekking tot 600 percelen (> Pro-limiet 500)
 
-      setProgress({
-        isEnriching: true,
-        pendingCount: initialPendingCount,
-        completedCount: 0,
-        totalCount: sessionTotal,
-        rateLimited: false,
-      });
-
       // Korte rustpauze (700ms) zodat de eerste server-side `after()` warmup
-      // op kleine selecties niet dubbel hoeft te draaien
+      // kleine selecties geruisloos afrondt zonder onnodige UI-flikkering
       await sleepAbortable(700, controller.signal);
 
       for (let batchIdx = 0; batchIdx < MAX_BATCHES; batchIdx++) {
@@ -999,11 +999,25 @@ export function usePortfolioEnrichmentQueue(
         await waitUntilTabVisible(controller.signal);
         if (controller.signal.aborted) break;
 
+        if (batchIdx === 0) {
+          setProgress({
+            isEnriching: true,
+            pendingCount: sessionTotal,
+            completedCount: 0,
+            totalCount: sessionTotal,
+            rateLimited: false,
+          });
+        }
+
         try {
           const res = await fetch("/api/parcels/enrich-batch", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ limit: 12 }),
+            body: JSON.stringify({
+              limit: 12,
+              excludeCodes:
+                skippedCodes.size > 0 ? Array.from(skippedCodes) : undefined,
+            }),
             signal: controller.signal,
           });
           if (!res.ok) {
@@ -1019,6 +1033,16 @@ export function usePortfolioEnrichmentQueue(
                 p,
               ])
             );
+
+            // Percelen die ondanks een niet-gelimiteerde batch nog steeds pending blijven
+            // overslaan in deze sessie zodat de teller nooit blijft haken of verschuiven.
+            if (!data.rateLimited) {
+              for (const p of data.updatedParcels) {
+                if (needsParcelEnrichment(p)) {
+                  skippedCodes.add(p.kadastraleAanduiding.trim().toUpperCase());
+                }
+              }
+            }
 
             queryClient.setQueryData<PortfolioPayload | undefined>(
               PORTFOLIO_QUERY_KEYS.portfolio,
@@ -1047,24 +1071,45 @@ export function usePortfolioEnrichmentQueue(
             );
           }
 
-          sessionCompleted += data.processedCount;
-          sessionTotal = Math.max(
-            sessionTotal,
-            sessionCompleted + data.remainingCount
+          // Anker het totaal eenmalig aan de eerste server-respons zodat het nooit verspringt
+          if (!totalLocked) {
+            if (data.totalPendingBefore > 0) {
+              sessionTotal = Math.max(sessionTotal, data.totalPendingBefore);
+            }
+            totalLocked = true;
+          }
+
+          const effectiveRemaining = Math.max(0, data.remainingCount);
+          completedCount = Math.max(
+            completedCount,
+            Math.min(sessionTotal, Math.max(0, sessionTotal - effectiveRemaining))
           );
 
           setProgress({
-            isEnriching: data.remainingCount > 0,
-            pendingCount: data.remainingCount,
-            completedCount: Math.min(sessionCompleted, sessionTotal),
+            isEnriching: effectiveRemaining > 0,
+            pendingCount: effectiveRemaining,
+            completedCount,
             totalCount: sessionTotal,
             rateLimited: data.rateLimited,
           });
 
-          if (data.remainingCount <= 0) break;
-          if (data.processedCount === 0 && !data.rateLimited) {
-            stoppedWithFailure = true;
-            break;
+          if (effectiveRemaining <= 0) break;
+
+          if (!data.rateLimited) {
+            if (effectiveRemaining >= previousRemaining) {
+              stalledBatches++;
+              if (stalledBatches >= 2) {
+                stoppedWithFailure = true;
+                break;
+              }
+            } else {
+              stalledBatches = 0;
+              previousRemaining = effectiveRemaining;
+            }
+            if (data.processedCount === 0 && skippedCodes.size === 0) {
+              stoppedWithFailure = true;
+              break;
+            }
           }
 
           // Rustige pacing tussen batches (650ms standaard, of Server Retry-After bij 429)

@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { BoxSelect, Landmark, Loader2, Satellite } from "lucide-react";
+import { BoxSelect, Loader2, Satellite } from "lucide-react";
 import { AddressSearch } from "./address-search";
 import { AreaPanel } from "./area-panel";
 import { CadastralMap, type CadastralMapHandle } from "./cadastral-map";
@@ -1486,43 +1486,18 @@ export function KaartExplorer() {
               <div
                 role="status"
                 aria-live="polite"
-                className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-blue-200/80 bg-white/95 px-3 py-2 text-[11px] text-slate-700 shadow-[0_4px_20px_rgba(15,23,42,0.08)] backdrop-blur-md"
+                className="pointer-events-auto inline-flex w-fit items-center gap-1.5 rounded-full border border-slate-200/70 bg-white/80 px-2.5 py-1 text-[10.5px] text-slate-500 backdrop-blur-sm"
               >
-                <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                </div>
-                <div className="min-w-[168px]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1 font-medium text-slate-800">
-                      <Landmark className="h-3 w-3 text-blue-600" strokeWidth={1.75} />
-                      {enrichmentProgress.rateLimited
-                        ? "Even pauzeren (API-limiet)…"
-                        : "WOZ & kenmerken ophalen"}
-                    </span>
-                    <span className="font-mono text-[10.5px] font-semibold text-blue-700 tabular-nums">
-                      {enrichmentProgress.completedCount}/
-                      {enrichmentProgress.totalCount}
-                    </span>
-                  </div>
-                  <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-100">
-                    <div
-                      className="h-full rounded-full bg-blue-600 transition-all duration-500 ease-out"
-                      style={{
-                        width: `${Math.max(
-                          6,
-                          Math.min(
-                            100,
-                            Math.round(
-                              (enrichmentProgress.completedCount /
-                                Math.max(1, enrichmentProgress.totalCount)) *
-                                100
-                            )
-                          )
-                        )}%`,
-                      }}
-                    />
-                  </div>
-                </div>
+                <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-slate-400" />
+                <span>
+                  {enrichmentProgress.rateLimited
+                    ? "WOZ pauzeert kort"
+                    : "WOZ bijwerken"}
+                </span>
+                <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                  {enrichmentProgress.completedCount}/
+                  {enrichmentProgress.totalCount}
+                </span>
               </div>
             )}
           </div>

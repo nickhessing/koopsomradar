@@ -12,7 +12,6 @@ import {
   Download,
   Grid2x2,
   Hash,
-  Landmark,
   Layers,
   List,
   Loader2,
@@ -1074,48 +1073,24 @@ export function PortfolioDashboard() {
                 />
               )}
 
-              {/* Live WOZ & kenmerken batch-voortgangsbalk */}
+              {/* Subtiele WOZ-achtergrondstatus */}
               {enrichmentProgress.isEnriching &&
                 enrichmentProgress.totalCount > 0 && (
                   <div
                     role="status"
                     aria-live="polite"
-                    className="border-b border-blue-100 bg-blue-50/55 px-4 py-2.5 text-[11px]"
+                    className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-4 py-1.5 text-[10.5px] text-slate-500"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 font-medium text-blue-950">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
-                        <Landmark
-                          className="h-3 w-3 text-blue-600"
-                          strokeWidth={1.75}
-                        />
-                        {enrichmentProgress.rateLimited
-                          ? "Even pauzeren (API-limiet)…"
-                          : "WOZ & kenmerken bijwerken"}
-                      </span>
-                      <span className="font-mono text-[10.5px] font-semibold text-blue-700 tabular-nums">
-                        {enrichmentProgress.completedCount}/
-                        {enrichmentProgress.totalCount}
-                      </span>
-                    </div>
-                    <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-blue-100">
-                      <div
-                        className="h-full rounded-full bg-blue-600 transition-all duration-500 ease-out"
-                        style={{
-                          width: `${Math.max(
-                            6,
-                            Math.min(
-                              100,
-                              Math.round(
-                                (enrichmentProgress.completedCount /
-                                  Math.max(1, enrichmentProgress.totalCount)) *
-                                  100
-                              )
-                            )
-                          )}%`,
-                        }}
-                      />
-                    </div>
+                    <span className="inline-flex items-center gap-1.5">
+                      <Loader2 className="h-2.5 w-2.5 animate-spin text-slate-400" />
+                      {enrichmentProgress.rateLimited
+                        ? "WOZ pauzeert kort…"
+                        : "WOZ op achtergrond bijwerken"}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                      {enrichmentProgress.completedCount}/
+                      {enrichmentProgress.totalCount}
+                    </span>
                   </div>
                 )}
 

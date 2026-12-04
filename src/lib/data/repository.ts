@@ -79,7 +79,7 @@ export interface PortfolioRepository {
   getAllFollowedParcels(userId: string): Promise<PortfolioParcelItem[]>;
   getParcelsPendingEnrichment(
     userId: string,
-    options?: { codes?: string[]; limit?: number }
+    options?: { codes?: string[]; excludeCodes?: string[]; limit?: number }
   ): Promise<{ items: PortfolioParcelItem[]; totalPendingCount: number }>;
   getUnlockedParcelsByCodes(
     userId: string,
@@ -1073,11 +1073,14 @@ class PrismaPostGisRepository implements PortfolioRepository {
 
   async getParcelsPendingEnrichment(
     userId: string,
-    options?: { codes?: string[]; limit?: number }
+    options?: { codes?: string[]; excludeCodes?: string[]; limit?: number }
   ): Promise<{ items: PortfolioParcelItem[]; totalPendingCount: number }> {
     await this.ensureUserExists(userId);
     const take = Math.max(1, Math.min(25, options?.limit ?? 12));
     const filterCodes = (options?.codes ?? [])
+      .map((c) => c.trim().toUpperCase())
+      .filter(Boolean);
+    const excludeCodes = (options?.excludeCodes ?? [])
       .map((c) => c.trim().toUpperCase())
       .filter(Boolean);
     const hasFilter = filterCodes.length > 0;
@@ -1098,9 +1101,12 @@ class PrismaPostGisRepository implements PortfolioRepository {
               )
               AND UPPER(p.kadastrale_aanduiding) = ANY(${filterCodes}::text[])
               AND (
+                cardinality(${excludeCodes}::text[]) = 0
+                OR NOT (UPPER(p.kadastrale_aanduiding) = ANY(${excludeCodes}::text[]))
+              )
+              AND (
                 p.woz_fetched_at IS NULL
                 OR p.enriched_at IS NULL
-                OR p.omschrijving IS NULL
                 OR (
                   p.woz_waarde_euro IS NOT NULL
                   AND NOT EXISTS (
@@ -1122,9 +1128,12 @@ class PrismaPostGisRepository implements PortfolioRepository {
                 )
               )
               AND (
+                cardinality(${excludeCodes}::text[]) = 0
+                OR NOT (UPPER(p.kadastrale_aanduiding) = ANY(${excludeCodes}::text[]))
+              )
+              AND (
                 p.woz_fetched_at IS NULL
                 OR p.enriched_at IS NULL
-                OR p.omschrijving IS NULL
                 OR (
                   p.woz_waarde_euro IS NOT NULL
                   AND NOT EXISTS (
@@ -1195,9 +1204,12 @@ class PrismaPostGisRepository implements PortfolioRepository {
             WHERE (fp.id IS NOT NULL OR unlocked.koopsom IS NOT NULL)
               AND UPPER(p.kadastrale_aanduiding) = ANY(${filterCodes}::text[])
               AND (
+                cardinality(${excludeCodes}::text[]) = 0
+                OR NOT (UPPER(p.kadastrale_aanduiding) = ANY(${excludeCodes}::text[]))
+              )
+              AND (
                 p.woz_fetched_at IS NULL
                 OR p.enriched_at IS NULL
-                OR p.omschrijving IS NULL
                 OR (
                   p.woz_waarde_euro IS NOT NULL
                   AND NOT EXISTS (
@@ -1268,9 +1280,12 @@ class PrismaPostGisRepository implements PortfolioRepository {
             ) woz_hist ON true
             WHERE (fp.id IS NOT NULL OR unlocked.koopsom IS NOT NULL)
               AND (
+                cardinality(${excludeCodes}::text[]) = 0
+                OR NOT (UPPER(p.kadastrale_aanduiding) = ANY(${excludeCodes}::text[]))
+              )
+              AND (
                 p.woz_fetched_at IS NULL
                 OR p.enriched_at IS NULL
-                OR p.omschrijving IS NULL
                 OR (
                   p.woz_waarde_euro IS NOT NULL
                   AND NOT EXISTS (
@@ -2640,7 +2655,7 @@ class InMemoryDemoRepository implements PortfolioRepository {
 
   async getParcelsPendingEnrichment(
     userId: string,
-    options?: { codes?: string[]; limit?: number }
+    options?: { codes?: string[]; excludeCodes?: string[]; limit?: number }
   ): Promise<{ items: PortfolioParcelItem[]; totalPendingCount: number }> {
     const all = await this.getAllFollowedParcels(userId);
     const take = Math.max(1, Math.min(25, options?.limit ?? 12));
@@ -2648,15 +2663,24 @@ class InMemoryDemoRepository implements PortfolioRepository {
       options?.codes && options.codes.length > 0
         ? new Set(options.codes.map((c) => c.trim().toUpperCase()).filter(Boolean))
         : null;
+    const excludeSet =
+      options?.excludeCodes && options.excludeCodes.length > 0
+        ? new Set(
+            options.excludeCodes.map((c) => c.trim().toUpperCase()).filter(Boolean)
+          )
+        : null;
 
     const pending = all.filter((item) => {
-      if (filterSet && !filterSet.has(item.kadastraleAanduiding.toUpperCase())) {
+      const code = item.kadastraleAanduiding.toUpperCase();
+      if (filterSet && !filterSet.has(code)) {
+        return false;
+      }
+      if (excludeSet && excludeSet.has(code)) {
         return false;
       }
       return (
         item.wozFetchedAt == null ||
         item.enrichedAt == null ||
-        item.omschrijving == null ||
         (item.wozWaardeEuro != null &&
           (!item.wozHistory || item.wozHistory.length === 0))
       );
@@ -3134,6 +3158,7 @@ export async function enrichFollowedParcelsInBackground(
 export interface EnrichPendingBatchResult {
   processedCount: number;
   wozFoundCount: number;
+  totalPendingBefore: number;
   remainingCount: number;
   rateLimited: boolean;
   retryAfterMs: number;
@@ -3147,19 +3172,29 @@ export interface EnrichPendingBatchResult {
  */
 export async function enrichPendingPortfolioBatch(
   userId: string,
-  options?: { codes?: string[]; limit?: number; signal?: AbortSignal }
+  options?: {
+    codes?: string[];
+    excludeCodes?: string[];
+    limit?: number;
+    signal?: AbortSignal;
+  }
 ): Promise<EnrichPendingBatchResult> {
   const repo = await getPortfolioRepository();
   const batchLimit = Math.max(1, Math.min(20, options?.limit ?? 12));
   const { items, totalPendingCount } = await repo.getParcelsPendingEnrichment(
     userId,
-    { codes: options?.codes, limit: batchLimit }
+    {
+      codes: options?.codes,
+      excludeCodes: options?.excludeCodes,
+      limit: batchLimit,
+    }
   );
 
   if (items.length === 0) {
     return {
       processedCount: 0,
       wozFoundCount: 0,
+      totalPendingBefore: 0,
       remainingCount: 0,
       rateLimited: false,
       retryAfterMs: 0,
@@ -3198,7 +3233,7 @@ export async function enrichPendingPortfolioBatch(
 
   const allEnriched = Array.from(enrichedMap.values());
   const toPersist = allEnriched
-    .filter((r) => !r.fromDatabaseCache)
+    .filter((r) => !r.fromDatabaseCache || r.wozHistory.length > 0)
     .map((r) => ({
       ...r,
       centroidMercator: mercatorByCode.get(r.kadastraleAanduiding) ?? null,
@@ -3225,17 +3260,22 @@ export async function enrichPendingPortfolioBatch(
     repo.getUnlockedParcelsByCodes(userId, codes),
     repo.getParcelsPendingEnrichment(userId, {
       codes: options?.codes,
+      excludeCodes: options?.excludeCodes,
       limit: 1,
     }),
   ]);
 
+  const remainingCount = Math.max(
+    0,
+    Math.min(remainingCheck.totalPendingCount, totalPendingCount)
+  );
+  const netReduced = Math.max(0, totalPendingCount - remainingCount);
+
   return {
-    processedCount: completedWozCount > 0 ? completedWozCount : items.length,
+    processedCount: netReduced > 0 ? netReduced : completedWozCount,
     wozFoundCount,
-    remainingCount: Math.max(
-      0,
-      Math.min(remainingCheck.totalPendingCount, totalPendingCount)
-    ),
+    totalPendingBefore: totalPendingCount,
+    remainingCount,
     rateLimited,
     retryAfterMs,
     updatedParcels,

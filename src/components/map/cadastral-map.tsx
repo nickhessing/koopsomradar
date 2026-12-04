@@ -32,6 +32,7 @@ import {
   SPOTLIGHT_BEACON_LAYER_IDS,
   computeDynamicPriceScale,
   computeMetricValueEuro,
+  createViewportParcelSelectabilityIndex,
   ensureAreaOverlayLayers,
   ensureBrkCadastralLayers,
   ensureOverviewLayers,
@@ -52,6 +53,7 @@ import {
   type PlaybackPopPoint,
   type PriceColorMetric,
   type SpotlightTarget,
+  type ViewportParcelSelectabilityIndex,
 } from "@/lib/pdok/map-config";
 import type { SelectedParcel } from "@/lib/pdok/types";
 import type { PortfolioParcelItem, ViewportBBox3857 } from "@/lib/data/types";
@@ -204,6 +206,8 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     const mapRef = React.useRef<MapLibreMap | null>(null);
     const appliedBasemapRef = React.useRef<BasemapMode | null>(null);
     const hoveredFeatureIdRef = React.useRef<string | number | null>(null);
+    const selectabilityIndexRef =
+      React.useRef<ViewportParcelSelectabilityIndex | null>(null);
 
     const [internalColorMetric, setInternalColorMetric] =
       React.useState<PriceColorMetric>("koopsom");
@@ -943,6 +947,8 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
           mapInstance = map;
           mapRef.current = map;
           appliedBasemapRef.current = initialMode;
+          selectabilityIndexRef.current =
+            createViewportParcelSelectabilityIndex(map);
 
           const persistCurrentView = (syncUrl = false) => {
             const c = map.getCenter();
@@ -968,6 +974,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
 
           map.on("style.load", () => {
             if (disposed || mapRef.current !== map) return;
+            selectabilityIndexRef.current?.invalidate();
             ensureBrkCadastralLayers(
               map,
               basemapModeRef.current,
@@ -1000,11 +1007,18 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
             emitViewportDebounced(map, true);
           });
 
+          map.on("sourcedata", (ev) => {
+            if (ev.sourceId === BRK_SOURCE_ID && ev.isSourceLoaded) {
+              selectabilityIndexRef.current?.invalidate();
+            }
+          });
+
           map.on("zoom", () => {
             setZoom(map.getZoom());
           });
 
           map.on("moveend", () => {
+            selectabilityIndexRef.current?.invalidate();
             persistCurrentView(true);
             syncViewportBounds();
             emitViewportDebounced(map, false);
@@ -1148,11 +1162,58 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
             });
           });
 
+          const clearParcelHoverState = () => {
+            map.getCanvas().style.cursor =
+              interactionModeRef.current === "box" ? "crosshair" : "";
+            if (hoveredFeatureIdRef.current !== null) {
+              map.setFeatureState(
+                {
+                  source: BRK_SOURCE_ID,
+                  sourceLayer: "perceel",
+                  id: hoveredFeatureIdRef.current,
+                },
+                { hover: false }
+              );
+              hoveredFeatureIdRef.current = null;
+            }
+            setHoveredInfo(null);
+          };
+
+          const isParcelInteractive = (
+            feature: Parameters<typeof parseBrkParcelFeature>[0],
+            parsed: SelectedParcel
+          ): boolean => {
+            const code = parsed.kadastraleAanduiding;
+            // Reeds gevolgde, gekochte, geselecteerde of mutatie-percelen blijven altijd benaderbaar
+            if (
+              portfolioLookupRef.current[code] ||
+              mutationParcelsRef.current[code] ||
+              visualStateRef.current.followedIds.includes(code) ||
+              visualStateRef.current.selectedIds.includes(code)
+            ) {
+              return true;
+            }
+            return (
+              selectabilityIndexRef.current?.isParcelSelectable(feature, parsed) ??
+              false
+            );
+          };
+
           // 60fps GPU Hover via feature-state + mutatie/koopsom readout (bij zoom >= 17)
+          // Straten, water, parken en ander onbebouwd openbaar gebied reageren niet op hover.
           map.on("mousemove", BRK_LAYER_IDS.PERCEEL_FILL, (e) => {
             if (boxStartRef.current) return;
             const feature = e.features?.[0];
             if (!feature) return;
+
+            const parsed = parseBrkParcelFeature(feature, [
+              e.lngLat.lng,
+              e.lngLat.lat,
+            ]);
+            if (!parsed || !isParcelInteractive(feature, parsed)) {
+              clearParcelHoverState();
+              return;
+            }
 
             map.getCanvas().style.cursor =
               interactionModeRef.current === "box" ? "crosshair" : "pointer";
@@ -1185,57 +1246,37 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               );
             }
 
-            const parsed = parseBrkParcelFeature(feature, [
-              e.lngLat.lng,
-              e.lngLat.lat,
-            ]);
-            if (parsed) {
-              const mutationParcel =
-                mutationParcelsRef.current[parsed.kadastraleAanduiding];
-              const portfolioEntry =
-                portfolioLookupRef.current[parsed.kadastraleAanduiding];
-              setHoveredInfo({
-                kadastraleAanduiding: parsed.kadastraleAanduiding,
-                gemeente: parsed.kadastraleGemeente,
-                perceelOppervlakteM2:
-                  parsed.oppervlakte ??
-                  portfolioEntry?.perceelOppervlakteM2 ??
-                  null,
-                woonOppervlakteM2: portfolioEntry?.woonOppervlakteM2 ?? null,
-                energielabel: portfolioEntry?.energielabel ?? null,
-                energielabelGeldigTot:
-                  portfolioEntry?.energielabelGeldigTot ?? null,
-                bouwjaar: portfolioEntry?.bouwjaar ?? null,
-                wozWaardeEuro: portfolioEntry?.wozWaardeEuro ?? null,
-                wozPeildatum: portfolioEntry?.wozPeildatum ?? null,
-                unlockedKoopsomCents: portfolioEntry?.unlockedKoopsomCents ?? null,
-                unlockedTransactiedatum:
-                  portfolioEntry?.unlockedTransactiedatum ?? null,
-                latestTransactiedatum:
-                  portfolioEntry?.latestTransactiedatum ??
-                  portfolioEntry?.unlockedTransactiedatum ??
-                  null,
-                mutationParcel,
-              });
-            }
+            const mutationParcel =
+              mutationParcelsRef.current[parsed.kadastraleAanduiding];
+            const portfolioEntry =
+              portfolioLookupRef.current[parsed.kadastraleAanduiding];
+            setHoveredInfo({
+              kadastraleAanduiding: parsed.kadastraleAanduiding,
+              gemeente: parsed.kadastraleGemeente,
+              perceelOppervlakteM2:
+                parsed.oppervlakte ??
+                portfolioEntry?.perceelOppervlakteM2 ??
+                null,
+              woonOppervlakteM2: portfolioEntry?.woonOppervlakteM2 ?? null,
+              energielabel: portfolioEntry?.energielabel ?? null,
+              energielabelGeldigTot:
+                portfolioEntry?.energielabelGeldigTot ?? null,
+              bouwjaar: portfolioEntry?.bouwjaar ?? null,
+              wozWaardeEuro: portfolioEntry?.wozWaardeEuro ?? null,
+              wozPeildatum: portfolioEntry?.wozPeildatum ?? null,
+              unlockedKoopsomCents: portfolioEntry?.unlockedKoopsomCents ?? null,
+              unlockedTransactiedatum:
+                portfolioEntry?.unlockedTransactiedatum ?? null,
+              latestTransactiedatum:
+                portfolioEntry?.latestTransactiedatum ??
+                portfolioEntry?.unlockedTransactiedatum ??
+                null,
+              mutationParcel,
+            });
           });
 
           map.on("mouseleave", BRK_LAYER_IDS.PERCEEL_FILL, () => {
-            map.getCanvas().style.cursor =
-              interactionModeRef.current === "box" ? "crosshair" : "";
-
-            if (hoveredFeatureIdRef.current !== null) {
-              map.setFeatureState(
-                {
-                  source: BRK_SOURCE_ID,
-                  sourceLayer: "perceel",
-                  id: hoveredFeatureIdRef.current,
-                },
-                { hover: false }
-              );
-              hoveredFeatureIdRef.current = null;
-            }
-            setHoveredInfo(null);
+            clearParcelHoverState();
           });
 
           // Zero-latency Click Selectie & 1-klik aankoop voor knipperende mutaties
@@ -1261,6 +1302,9 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               e.lngLat.lat,
             ]);
             if (!parsed) return;
+
+            // Straten, water en openbare percelen zonder bebouwing niet selecteerbaar maken
+            if (!isParcelInteractive(first, parsed)) return;
 
             // Eén klik op een knipperend mutatie-perceel koopt direct de koopsom (1 credit)
             const pendingMutation =
@@ -1297,6 +1341,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
         window.removeEventListener("pagehide", handlePageHide);
         if (viewportTimer !== null) window.clearTimeout(viewportTimer);
         abortController.abort();
+        selectabilityIndexRef.current = null;
         if (mapInstance) {
           const c = mapInstance.getCenter();
           saveMapView({ center: [c.lng, c.lat], zoom: mapInstance.getZoom() });
@@ -1564,18 +1609,32 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       );
       const durationMs = performance.now() - t0;
 
+      const selectabilityIndex = selectabilityIndexRef.current;
       const uniqueByCode = new Map<string, SelectedParcel>();
+      let skippedNonSaleableCount = 0;
+
       for (const feature of rendered) {
         const parsed = parseBrkParcelFeature(feature);
-        if (parsed && !uniqueByCode.has(parsed.kadastraleAanduiding)) {
-          uniqueByCode.set(parsed.kadastraleAanduiding, parsed);
+        if (!parsed || uniqueByCode.has(parsed.kadastraleAanduiding)) continue;
+
+        const isBuilt = selectabilityIndex
+          ? selectabilityIndex.isParcelSelectable(feature, parsed)
+          : true;
+        if (!isBuilt) {
+          skippedNonSaleableCount++;
+          continue;
         }
+        uniqueByCode.set(parsed.kadastraleAanduiding, parsed);
       }
 
       if (uniqueByCode.size > 0) {
         onSelectParcelsBatchRef.current?.(
           Array.from(uniqueByCode.values()),
           durationMs
+        );
+      } else if (skippedNonSaleableCount > 0) {
+        showUtilityNotice(
+          "Geen bebouwde percelen in selectie (straten en openbaar gebied zijn uitgesloten)."
         );
       }
     };

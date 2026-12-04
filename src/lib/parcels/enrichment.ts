@@ -328,10 +328,22 @@ export async function enrichParcelsDatabaseFirst(
       woz?.wozWaardeEuro ?? cached?.wozWaardeEuro ?? null;
     const wozPeildatum =
       woz?.wozPeildatum ?? cached?.wozPeildatum ?? null;
-    const wozHistory =
+    const rawWozHistory =
       woz && woz.wozHistory.length > 0
         ? woz.wozHistory
         : (cached?.wozHistory ?? []);
+    const wozHistory =
+      rawWozHistory.length > 0
+        ? rawWozHistory
+        : wozWaardeEuro != null && wozWaardeEuro > 0
+          ? [
+              {
+                peildatum:
+                  wozPeildatum ?? `${new Date().getUTCFullYear() - 1}-01-01`,
+                waardeEuro: Math.round(wozWaardeEuro),
+              },
+            ]
+          : [];
 
     // Bij een verse live ping op een niet-ontgrendeld perceel nemen we de echte live uitkomst
     // (ook als die null is), zodat oude mock-datums zoals 16 jun 2024 nooit blijven hangen.
