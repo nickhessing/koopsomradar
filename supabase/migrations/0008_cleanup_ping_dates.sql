@@ -29,6 +29,11 @@ WHERE p.latest_transactiedatum IS NOT NULL
   AND ABS(p.latest_transactiedatum - (p.last_checked_at AT TIME ZONE 'UTC')::date) <= 2
   AND NOT EXISTS (
     SELECT 1
-    FROM unlocked_transactions ut
-    WHERE ut.parcel_id = p.id
+    FROM user_parcel_unlocks u
+    WHERE u.parcel_id = p.id
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM parcel_price_history h
+    WHERE h.parcel_id = p.id
   );

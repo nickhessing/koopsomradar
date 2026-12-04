@@ -7,13 +7,16 @@
     "build": "npm run sync:worker && prisma generate && npm run db:migrate:deploy && next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "node --test tests/*.test.mjs",
     "sync:worker": "cp node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs public/maplibre-gl-worker.mjs",
     "postinstall": "npm run sync:worker && prisma generate",
-    "db:validate": "prisma validate",
+    "db:validate": "DATABASE_URL=\"${DATABASE_URL:-postgresql://postgres:postgres@127.0.0.1:5432/validate}\" prisma validate",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:migrate:deploy": "node scripts/run-migrations.mjs",
+    "db:test-migrations": "node scripts/test-migrations.mjs",
     "db:push": "prisma db push",
+    "verify": "npm run db:validate && npm test && npm run db:test-migrations && npx tsc --noEmit && npm run lint && npm run build",
     "design:snapshots": "python3 scripts/capture-design-snapshots.py"
   },
   "dependencies": {
