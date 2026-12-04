@@ -171,6 +171,8 @@ export function KaartExplorer() {
         energielabel?: string | null;
         energielabelGeldigTot?: string | null;
         omschrijving?: string | null;
+        wozWaardeEuro?: number | null;
+        wozPeildatum?: string | null;
       }
     >
   >({});
@@ -234,6 +236,8 @@ export function KaartExplorer() {
               energielabel?: string | null;
               energielabelGeldigTot?: string | null;
               omschrijving?: string | null;
+              wozWaardeEuro?: number | null;
+              wozPeildatum?: string | null;
               latestTransactiedatum?: string | null;
             }>;
           } | null
@@ -259,6 +263,8 @@ export function KaartExplorer() {
               const nextValid =
                 cur.energielabelGeldigTot ?? r.energielabelGeldigTot ?? null;
               const nextDesc = cur.omschrijving ?? r.omschrijving ?? null;
+              const nextWoz = cur.wozWaardeEuro ?? r.wozWaardeEuro ?? null;
+              const nextWozPeil = cur.wozPeildatum ?? r.wozPeildatum ?? null;
               const nextTx =
                 cur.latestTransactiedatum ?? r.latestTransactiedatum ?? null;
               if (
@@ -267,6 +273,7 @@ export function KaartExplorer() {
                 nextAdres !== cur.bagAdres ||
                 nextLabel !== cur.energielabel ||
                 nextDesc !== cur.omschrijving ||
+                nextWoz !== cur.wozWaardeEuro ||
                 nextBouwjaar !== cur.bouwjaar ||
                 nextTx !== cur.latestTransactiedatum
               ) {
@@ -285,6 +292,8 @@ export function KaartExplorer() {
                   energielabel: nextLabel,
                   energielabelGeldigTot: nextValid,
                   omschrijving: nextDesc,
+                  wozWaardeEuro: nextWoz,
+                  wozPeildatum: nextWozPeil,
                   latestTransactiedatum: nextTx,
                 });
               }
@@ -433,6 +442,8 @@ export function KaartExplorer() {
             sel?.energielabelGeldigTot ??
             null,
           omschrijving: unlocked.omschrijving ?? sel?.omschrijving ?? null,
+          wozWaardeEuro: unlocked.wozWaardeEuro ?? sel?.wozWaardeEuro ?? null,
+          wozPeildatum: unlocked.wozPeildatum ?? sel?.wozPeildatum ?? null,
           centroidLngLat: sel?.centroidLngLat ?? [4.8937, 52.3733],
           centroidMercator:
             sel?.centroidMercator ?? lngLatToWebMercator(4.8937, 52.3733),
@@ -485,6 +496,16 @@ export function KaartExplorer() {
             unlocked.omschrijving ??
             map[code].omschrijving ??
             sel?.omschrijving ??
+            null,
+          wozWaardeEuro:
+            unlocked.wozWaardeEuro ??
+            map[code].wozWaardeEuro ??
+            sel?.wozWaardeEuro ??
+            null,
+          wozPeildatum:
+            unlocked.wozPeildatum ??
+            map[code].wozPeildatum ??
+            sel?.wozPeildatum ??
             null,
           unlockedKoopsomCents:
             map[code].unlockedKoopsomCents ?? unlocked.koopsomCents,
@@ -802,6 +823,15 @@ export function KaartExplorer() {
                       item.perceelOppervlakteM2 ?? parcel.perceelOppervlakteM2,
                     woonOppervlakteM2:
                       item.woonOppervlakteM2 ?? parcel.woonOppervlakteM2,
+                    bouwjaar: item.bouwjaar ?? parcel.bouwjaar,
+                    gebruiksdoel: item.gebruiksdoel ?? parcel.gebruiksdoel,
+                    woningtype: item.woningtype ?? parcel.woningtype,
+                    energielabel: item.energielabel ?? parcel.energielabel,
+                    energielabelGeldigTot:
+                      item.energielabelGeldigTot ?? parcel.energielabelGeldigTot,
+                    omschrijving: item.omschrijving ?? parcel.omschrijving,
+                    wozWaardeEuro: item.wozWaardeEuro ?? parcel.wozWaardeEuro,
+                    wozPeildatum: item.wozPeildatum ?? parcel.wozPeildatum,
                   };
                 }
               }
@@ -961,6 +991,10 @@ export function KaartExplorer() {
                     null,
                   omschrijving:
                     parcel.omschrijving ?? portfolioHit.omschrijving ?? null,
+                  wozWaardeEuro:
+                    parcel.wozWaardeEuro ?? portfolioHit.wozWaardeEuro ?? null,
+                  wozPeildatum:
+                    parcel.wozPeildatum ?? portfolioHit.wozPeildatum ?? null,
                   latestTransactiedatum:
                     parcel.latestTransactiedatum ??
                     portfolioHit.latestTransactiedatum ??
@@ -1002,6 +1036,8 @@ export function KaartExplorer() {
             energielabel: entry.energielabel ?? null,
             energielabelGeldigTot: entry.energielabelGeldigTot ?? null,
             omschrijving: entry.omschrijving ?? null,
+            wozWaardeEuro: entry.wozWaardeEuro ?? null,
+            wozPeildatum: entry.wozPeildatum ?? null,
             latestTransactiedatum:
               entry.latestTransactiedatum ??
               entry.unlockedTransactiedatum ??
@@ -1139,6 +1175,8 @@ export function KaartExplorer() {
     energielabel: p.energielabel ?? null,
     energielabelGeldigTot: p.energielabelGeldigTot ?? null,
     omschrijving: p.omschrijving ?? null,
+    wozWaardeEuro: p.wozWaardeEuro ?? null,
+    wozPeildatum: p.wozPeildatum ?? null,
     latestTransactiedatum: p.latestTransactiedatum ?? null,
     centroidMercator: p.centroidMercator,
     centroidLngLat: p.centroidLngLat,
@@ -1257,6 +1295,8 @@ export function KaartExplorer() {
                   energielabel: item.energielabel,
                   energielabelGeldigTot: item.energielabelGeldigTot,
                   omschrijving: item.omschrijving,
+                  wozWaardeEuro: item.wozWaardeEuro,
+                  wozPeildatum: item.wozPeildatum,
                 };
               }
             }

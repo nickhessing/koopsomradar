@@ -1,14 +1,20 @@
-import { AltumTransactionService } from "@/lib/altum/service";
+import {
+  AltumTransactionService,
+  isLegacyMockTransactionDate,
+} from "@/lib/altum/service";
+import { AltumWozService } from "@/lib/altum/woz";
 import { EpOnlineService } from "@/lib/ep-online/service";
 import { enrichParcelsSurfaceAreasBatch } from "@/lib/pdok/surface-area";
-import { buildParcelSummaryText } from "./summary";
+import { buildParcelSummaryText, stripSaleDateSentence } from "./summary";
 
-export { buildParcelSummaryText } from "./summary";
+export { buildParcelSummaryText, stripSaleDateSentence } from "./summary";
 
 /** Maximale leeftijd voordat gedeelde gebouwkenmerken (BAG/EP-Online) opnieuw gecontroleerd worden (30 dagen) */
 export const ENRICHMENT_FRESHNESS_MS = 30 * 24 * 60 * 60 * 1000;
 /** Maximale leeftijd voordat de gratis transactiedatum-ping opnieuw gecontroleerd wordt (24 uur) */
 export const TX_PING_FRESHNESS_MS = 24 * 60 * 60 * 1000;
+/** Maximale leeftijd voordat de WOZ-waarde opnieuw gecontroleerd wordt (180 dagen; jaarlijkse gemeentelijke vaststelling) */
+export const WOZ_FRESHNESS_MS = 180 * 24 * 60 * 60 * 1000;
 
 export interface CachedParcelEnrichmentRecord {
   kadastraleAanduiding: string;
@@ -24,7 +30,12 @@ export interface CachedParcelEnrichmentRecord {
   energielabel: string | null;
   energielabelGeldigTot: string | null;
   omschrijving: string | null;
+  wozWaardeEuro?: number | null;
+  wozPeildatum?: string | null;
+  wozFetchedAt?: string | null;
   latestTransactiedatum: string | null;
+  /** True wanneer het perceel een geverifieerde ontgrendeling in parcel_price_history heeft */
+  hasVerifiedUnlock?: boolean;
   enrichedAt: string | null;
   lastCheckedAt: string | null;
 }
@@ -54,7 +65,12 @@ export interface EnrichedParcelData {
   energielabel: string | null;
   energielabelGeldigTot: string | null;
   omschrijving: string | null;
+  wozWaardeEuro: number | null;
+  wozPeildatum: string | null;
+  wozFetchedAt: string | null;
   latestTransactiedatum: string | null;
+  /** True wanneer een live ping is uitgevoerd zodat de DB ook een NULL-reset mag opslaan */
+  pingCheckedLive?: boolean;
   enrichedAt: string;
   lastCheckedAt: string;
   /** True wanneer alle gegevens direct uit de gedeelde database kwamen (0 externe API-calls) */
@@ -71,8 +87,8 @@ function isFreshIso(iso: string | null | undefined, maxAgeMs: number): boolean {
 /**
  * Database-first perceelverrijking gedeeld over alle gebruikers:
  * 1. Controleert eerst `existingByCode` uit onze eigen database (`parcels`).
- * 2. Alleen percelen waarvan kenmerken (BAG/EP-Online) of transactiedatum ontbreken
- *    of verlopen zijn worden eenmalig gratis opgehaald bij de officiële bronnen.
+ * 2. Alleen percelen waarvan kenmerken (BAG/EP-Online), transactiedatum of (bij volgen/kopen)
+ *    WOZ-waarde ontbreken of verlopen zijn worden eenmalig opgehaald bij de officiële bronnen.
  * 3. Levert complete resultaten terug om direct centraal in `parcels` op te slaan.
  */
 export async function enrichParcelsDatabaseFirst(
@@ -80,12 +96,16 @@ export async function enrichParcelsDatabaseFirst(
   existingByCode: Map<string, CachedParcelEnrichmentRecord>,
   options?: {
     includeTransactionPing?: boolean;
+    /** Haal officiële WOZ-waarde op (aanzetten bij volgen of kopen van woningen) */
+    includeWoz?: boolean;
     signal?: AbortSignal;
   }
 ): Promise<Map<string, EnrichedParcelData>> {
   const includePing = options?.includeTransactionPing ?? true;
+  const includeWoz = options?.includeWoz ?? false;
   const signal = options?.signal;
   const nowIso = new Date().toISOString();
+  const isLiveAltum = AltumTransactionService.getMode() !== "mock";
 
   const deduped = new Map<string, ParcelEnrichmentInput>();
   for (const item of inputs) {
@@ -97,10 +117,21 @@ export async function enrichParcelsDatabaseFirst(
 
   const needStaticEnrichment: ParcelEnrichmentInput[] = [];
   const needTxPing: ParcelEnrichmentInput[] = [];
+  const needWoz: ParcelEnrichmentInput[] = [];
   const result = new Map<string, EnrichedParcelData>();
 
   for (const [code, input] of deduped.entries()) {
     const cached = existingByCode.get(code);
+    const legacyMockDateDetected =
+      isLiveAltum &&
+      Boolean(cached) &&
+      !cached!.hasVerifiedUnlock &&
+      isLegacyMockTransactionDate(
+        code,
+        cached!.latestTransactiedatum,
+        cached!.lastCheckedAt
+      );
+
     const hasFreshStatic =
       Boolean(cached) &&
       isFreshIso(cached!.enrichedAt, ENRICHMENT_FRESHNESS_MS) &&
@@ -108,9 +139,14 @@ export async function enrichParcelsDatabaseFirst(
     const hasFreshPing =
       !includePing ||
       (Boolean(cached) &&
+        !legacyMockDateDetected &&
         isFreshIso(cached!.lastCheckedAt, TX_PING_FRESHNESS_MS));
+    const hasFreshWoz =
+      !includeWoz ||
+      (Boolean(cached) &&
+        isFreshIso(cached!.wozFetchedAt, WOZ_FRESHNESS_MS));
 
-    if (hasFreshStatic && hasFreshPing && cached) {
+    if (hasFreshStatic && hasFreshPing && hasFreshWoz && cached) {
       result.set(code, {
         kadastraleAanduiding: code,
         bagAdres: cached.bagAdres ?? input.bagAdres ?? null,
@@ -128,6 +164,9 @@ export async function enrichParcelsDatabaseFirst(
         energielabel: cached.energielabel,
         energielabelGeldigTot: cached.energielabelGeldigTot,
         omschrijving: cached.omschrijving,
+        wozWaardeEuro: cached.wozWaardeEuro ?? null,
+        wozPeildatum: cached.wozPeildatum ?? null,
+        wozFetchedAt: cached.wozFetchedAt ?? null,
         latestTransactiedatum: cached.latestTransactiedatum,
         enrichedAt: cached.enrichedAt ?? nowIso,
         lastCheckedAt: cached.lastCheckedAt ?? nowIso,
@@ -153,6 +192,9 @@ export async function enrichParcelsDatabaseFirst(
     if (!hasFreshPing) {
       needTxPing.push(input);
     }
+    if (!hasFreshWoz) {
+      needWoz.push(input);
+    }
   }
 
   // Stap 1: PDOK BRK + BAG (perceel-m², binnenruimte-m², bouwjaar, gebruiksdoel, VBO-id)
@@ -174,8 +216,8 @@ export async function enrichParcelsDatabaseFirst(
         )
       : new Map();
 
-  // Stap 2: RVO EP-Online v5 (energielabel + woningtype) en Altum 0-cr ping parallel
-  const [epMap, pingMap] = await Promise.all([
+  // Stap 2: RVO EP-Online v5, Altum 0-cr ping én (bij volgen/kopen) Altum WOZ parallel
+  const [epMap, pingMap, wozMap] = await Promise.all([
     needStaticEnrichment.length > 0
       ? EpOnlineService.lookupBatch(
           needStaticEnrichment.map((i) => {
@@ -215,6 +257,27 @@ export async function enrichParcelsDatabaseFirst(
           signal
         )
       : Promise.resolve(new Map()),
+    needWoz.length > 0
+      ? AltumWozService.lookupBatch(
+          needWoz.map((i) => {
+            const pdok = pdokMap.get(i.kadastraleAanduiding);
+            const cached = existingByCode.get(i.kadastraleAanduiding);
+            return {
+              kadastraleAanduiding: i.kadastraleAanduiding,
+              bagVerblijfsobjectId:
+                i.bagVerblijfsobjectId ??
+                pdok?.bagVerblijfsobjectId ??
+                cached?.bagVerblijfsobjectId ??
+                null,
+              bagAdres: i.bagAdres ?? pdok?.bagAdres ?? cached?.bagAdres ?? null,
+              postcode: i.postcode ?? pdok?.postcode ?? cached?.postcode ?? null,
+              huisnummer:
+                i.huisnummer ?? pdok?.huisnummer ?? cached?.huisnummer ?? null,
+            };
+          }),
+          signal
+        )
+      : Promise.resolve(new Map()),
   ]);
 
   for (const [code, input] of deduped.entries()) {
@@ -223,6 +286,7 @@ export async function enrichParcelsDatabaseFirst(
     const pdok = pdokMap.get(code);
     const ep = epMap.get(code);
     const ping = pingMap.get(code);
+    const woz = wozMap.get(code);
 
     const bagAdres = input.bagAdres ?? pdok?.bagAdres ?? cached?.bagAdres ?? null;
     const postcode = input.postcode ?? pdok?.postcode ?? cached?.postcode ?? null;
@@ -249,24 +313,37 @@ export async function enrichParcelsDatabaseFirst(
     const energielabel = ep?.energielabel ?? cached?.energielabel ?? null;
     const energielabelGeldigTot =
       ep?.energielabelGeldigTot ?? cached?.energielabelGeldigTot ?? null;
-    let latestTransactiedatum =
-      ping?.latestTransactiedatum ?? cached?.latestTransactiedatum ?? null;
-    if (
-      ping &&
-      ping.latestTransactiedatum == null &&
-      cached?.latestTransactiedatum &&
-      cached?.lastCheckedAt
-    ) {
-      const txMs = Date.parse(`${cached.latestTransactiedatum}T12:00:00Z`);
-      const checkedMs = Date.parse(cached.lastCheckedAt);
-      if (
-        !Number.isNaN(txMs) &&
-        !Number.isNaN(checkedMs) &&
-        Math.abs(checkedMs - txMs) <= 2.5 * 86_400_000
-      ) {
-        latestTransactiedatum = null;
-      }
+    const wozWaardeEuro =
+      woz?.wozWaardeEuro ?? cached?.wozWaardeEuro ?? null;
+    const wozPeildatum =
+      woz?.wozPeildatum ?? cached?.wozPeildatum ?? null;
+
+    // Bij een verse live ping op een niet-ontgrendeld perceel nemen we de echte live uitkomst
+    // (ook als die null is), zodat oude mock-datums zoals 16 jun 2024 nooit blijven hangen.
+    const pingRanLive = Boolean(ping && ping.source !== "mock");
+    let latestTransactiedatum: string | null;
+    if (cached?.hasVerifiedUnlock) {
+      latestTransactiedatum =
+        ping?.latestTransactiedatum ?? cached.latestTransactiedatum ?? null;
+    } else if (pingRanLive) {
+      latestTransactiedatum = ping?.latestTransactiedatum ?? null;
+    } else {
+      const safeCachedDate =
+        isLiveAltum &&
+        isLegacyMockTransactionDate(
+          code,
+          cached?.latestTransactiedatum,
+          cached?.lastCheckedAt
+        )
+          ? null
+          : (cached?.latestTransactiedatum ?? null);
+      latestTransactiedatum = ping?.latestTransactiedatum ?? safeCachedDate;
     }
+
+    const fallbackCachedSummary =
+      latestTransactiedatum == null
+        ? stripSaleDateSentence(cached?.omschrijving)
+        : (cached?.omschrijving ?? null);
 
     const omschrijving =
       buildParcelSummaryText({
@@ -279,8 +356,10 @@ export async function enrichParcelsDatabaseFirst(
         perceelOppervlakteM2,
         energielabel,
         energielabelGeldigTot,
+        wozWaardeEuro,
+        wozPeildatum,
         latestTransactiedatum,
-      }) ?? cached?.omschrijving ?? null;
+      }) ?? fallbackCachedSummary;
 
     result.set(code, {
       kadastraleAanduiding: code,
@@ -296,7 +375,14 @@ export async function enrichParcelsDatabaseFirst(
       energielabel,
       energielabelGeldigTot,
       omschrijving,
+      wozWaardeEuro,
+      wozPeildatum,
+      wozFetchedAt:
+        woz && woz.source !== "unconfigured"
+          ? nowIso
+          : (cached?.wozFetchedAt ?? null),
       latestTransactiedatum,
+      pingCheckedLive: pingRanLive,
       enrichedAt: pdok || ep ? nowIso : cached?.enrichedAt ?? nowIso,
       lastCheckedAt: ping ? nowIso : cached?.lastCheckedAt ?? nowIso,
       fromDatabaseCache: false,

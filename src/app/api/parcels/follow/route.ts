@@ -22,6 +22,8 @@ const FollowItemSchema = z.object({
   energielabel: z.string().max(16).nullable().optional(),
   energielabelGeldigTot: z.string().max(32).nullable().optional(),
   omschrijving: z.string().max(1000).nullable().optional(),
+  wozWaardeEuro: z.number().int().positive().nullable().optional(),
+  wozPeildatum: z.string().max(32).nullable().optional(),
   latestTransactiedatum: z.string().max(32).nullable().optional(),
   centroidMercator: z
     .object({
@@ -66,6 +68,8 @@ export async function POST(request: NextRequest) {
       energielabel: p.energielabel ?? null,
       energielabelGeldigTot: p.energielabelGeldigTot ?? null,
       omschrijving: p.omschrijving ?? null,
+      wozWaardeEuro: p.wozWaardeEuro ?? null,
+      wozPeildatum: p.wozPeildatum ?? null,
       latestTransactiedatum: p.latestTransactiedatum ?? null,
       centroidMercator:
         p.centroidMercator ??

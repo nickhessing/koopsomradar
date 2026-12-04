@@ -53,6 +53,17 @@ export function formatEuroFromCents(cents: number | bigint): string {
 }
 
 /**
+ * Formatteert een bedrag in hele euro's naar Nederlandse euro-weergave (bijv. WOZ-waarde).
+ */
+export function formatEuro(euros: number): string {
+  return new Intl.NumberFormat("nl-NL", {
+    style: "currency",
+    currency: "EUR",
+    maximumFractionDigits: 0,
+  }).format(euros);
+}
+
+/**
  * Berekent prijs per m² in hele euro's vanuit koopsom (eurocenten) en oppervlakte (m²).
  */
 export function computeEuroPerM2(

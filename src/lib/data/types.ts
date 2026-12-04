@@ -54,6 +54,10 @@ export interface PortfolioParcelItem {
   energielabelGeldigTot?: string | null;
   /** Feitelijke perceelomschrijving op basis van BAG, BRK & EP-Online */
   omschrijving?: string | null;
+  /** Officiële gemeentelijke WOZ-waarde in hele euro's (opgehaald bij volgen of kopen) */
+  wozWaardeEuro?: number | null;
+  /** Waardepeildatum van de WOZ-waarde (ISO YYYY-MM-DD) */
+  wozPeildatum?: string | null;
   /** Tijdstip laatste centrale database-verrijking */
   enrichedAt?: string | null;
   centroidLngLat: [number, number];
@@ -91,6 +95,8 @@ export interface FollowParcelInput {
   energielabel?: string | null;
   energielabelGeldigTot?: string | null;
   omschrijving?: string | null;
+  wozWaardeEuro?: number | null;
+  wozPeildatum?: string | null;
   latestTransactiedatum?: string | null;
   centroidMercator: { x: number; y: number };
   centroidLngLat?: [number, number];
@@ -123,6 +129,8 @@ export interface BulkUnlockItemResult {
   energielabel?: string | null;
   energielabelGeldigTot?: string | null;
   omschrijving?: string | null;
+  wozWaardeEuro?: number | null;
+  wozPeildatum?: string | null;
   error?: string;
 }
 

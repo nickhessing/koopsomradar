@@ -29,6 +29,7 @@ import {
   computeEuroPerM2,
   formatAreaM2,
   formatDutchDate,
+  formatEuro,
   formatEuroFromCents,
   formatEuroPerM2,
 } from "@/lib/utils";
@@ -50,6 +51,8 @@ export interface AreaParcelsListProps {
       transactiedatum: string | null;
       perceelOppervlakteM2?: number | null;
       woonOppervlakteM2?: number | null;
+      wozWaardeEuro?: number | null;
+      wozPeildatum?: string | null;
     }
   >;
   periodFilter?: PeriodFilterValue;
@@ -438,6 +441,11 @@ export function AreaParcelsList({
                               <span className="font-mono text-slate-500">
                                 {parcel.kadastraleAanduiding}
                               </span>
+                              {parcel.wozWaardeEuro ? (
+                                <span className="font-mono font-medium text-blue-700/90 tabular-nums">
+                                  · WOZ {formatEuro(parcel.wozWaardeEuro)}
+                                </span>
+                              ) : null}
                               {parcel.perceelOppervlakteM2 ? (
                                 <span className="font-mono tabular-nums">
                                   · Perceel{" "}
@@ -564,12 +572,18 @@ export function AreaParcelsList({
                               energielabel={parcel.energielabel}
                               energielabelGeldigTot={parcel.energielabelGeldigTot}
                               omschrijving={parcel.omschrijving}
+                              wozWaardeEuro={parcel.wozWaardeEuro}
+                              wozPeildatum={parcel.wozPeildatum}
                               unlockedKoopsomCents={parcel.unlockedKoopsomCents}
                               unlockedTransactiedatum={
                                 parcel.unlockedTransactiedatum
                               }
                               latestTransactiedatum={parcel.latestTransactiedatum}
                               hasUnreadMutation={parcel.hasUnreadMutation}
+                              isFollowedOrUnlocked={
+                                parcel.isFollowed ||
+                                parcel.unlockedKoopsomCents != null
+                              }
                               streetViewHeightClass="h-[168px]"
                               statusNote={
                                 parcel.tier === "bought_mutation" ? (

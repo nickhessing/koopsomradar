@@ -9,8 +9,22 @@ function formatGebruiksdoelNl(raw: string | null | undefined): string | null {
 }
 
 /**
+ * Verwijdert een eventueel verouderde "Laatste geregistreerde verkoopdatum: ..." zin
+ * uit een gecachete omschrijving wanneer een oude mock-datum wordt opgeschoond.
+ */
+export function stripSaleDateSentence(
+  omschrijving: string | null | undefined
+): string | null {
+  if (!omschrijving) return null;
+  const cleaned = omschrijving
+    .replace(/\s*Laatste geregistreerde verkoopdatum:\s*[^.]+\./gi, "")
+    .trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+/**
  * Genereert een feitelijke, heldere Nederlandse perceel- en objectomschrijving op basis
- * van officiële openbare registers (PDOK BRK, BAG, RVO EP-Online) en laatste transactiedatum.
+ * van officiële openbare registers (PDOK BRK, BAG, RVO EP-Online, WOZ) en laatste transactiedatum.
  * Puur client- en server-geschikt zonder externe afhankelijkheden.
  */
 export function buildParcelSummaryText(facts: {
@@ -23,6 +37,8 @@ export function buildParcelSummaryText(facts: {
   perceelOppervlakteM2?: number | null;
   energielabel?: string | null;
   energielabelGeldigTot?: string | null;
+  wozWaardeEuro?: number | null;
+  wozPeildatum?: string | null;
   latestTransactiedatum?: string | null;
 }): string | null {
   const shortAdres = facts.bagAdres?.split(",")[0]?.trim() || null;
@@ -80,7 +96,20 @@ export function buildParcelSummaryText(facts: {
     sentences.push(`Geregistreerd energielabel: ${facts.energielabel}${validText}.`);
   }
 
-  // Zin 3: laatst bekende transactiedatum
+  // Zin 3: officiële WOZ-waarde (indien bekend voor gevolgde/gekochte woningen)
+  if (facts.wozWaardeEuro != null && facts.wozWaardeEuro > 0) {
+    const formattedWoz = new Intl.NumberFormat("nl-NL", {
+      style: "currency",
+      currency: "EUR",
+      maximumFractionDigits: 0,
+    }).format(facts.wozWaardeEuro);
+    const peilText = facts.wozPeildatum
+      ? ` (peildatum ${formatDutchDate(facts.wozPeildatum)})`
+      : "";
+    sentences.push(`Actuele WOZ-waarde: ${formattedWoz}${peilText}.`);
+  }
+
+  // Zin 4: laatst bekende transactiedatum
   if (facts.latestTransactiedatum) {
     sentences.push(
       `Laatste geregistreerde verkoopdatum: ${formatDutchDate(facts.latestTransactiedatum)}.`

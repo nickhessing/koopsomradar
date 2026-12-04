@@ -75,6 +75,10 @@ export interface SelectedParcel {
   energielabelGeldigTot?: string | null;
   /** Gegenereerde feitelijke perceelomschrijving */
   omschrijving?: string | null;
+  /** Officiële WOZ-waarde in hele euro's (opgehaald bij volgen/ontgrendelen) */
+  wozWaardeEuro?: number | null;
+  /** WOZ-waardepeildatum (ISO YYYY-MM-DD) */
+  wozPeildatum?: string | null;
   centroidLngLat: [number, number];
   centroidMercator: { x: number; y: number };
   selectedAt: number;

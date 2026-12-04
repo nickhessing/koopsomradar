@@ -70,6 +70,7 @@ import {
   computeEuroPerM2,
   formatAreaM2,
   formatDutchDate,
+  formatEuro,
   formatEuroFromCents,
   formatEuroPerM2,
   lngLatToWebMercator,
@@ -527,6 +528,8 @@ export function PortfolioDashboard() {
                     energielabel: removed.energielabel,
                     energielabelGeldigTot: removed.energielabelGeldigTot,
                     omschrijving: removed.omschrijving,
+                    wozWaardeEuro: removed.wozWaardeEuro,
+                    wozPeildatum: removed.wozPeildatum,
                     latestTransactiedatum: removed.latestTransactiedatum,
                     centroidMercator: removed.centroidMercator,
                     centroidLngLat: removed.centroidLngLat,
@@ -1127,6 +1130,11 @@ export function PortfolioDashboard() {
                                           · {parcel.bouwjaar}
                                         </span>
                                       ) : null}
+                                      {!isFocused && parcel.wozWaardeEuro ? (
+                                        <span className="font-mono font-medium text-blue-700/90 tabular-nums">
+                                          · WOZ {formatEuro(parcel.wozWaardeEuro)}
+                                        </span>
+                                      ) : null}
                                       {!isFocused && parcel.perceelOppervlakteM2 ? (
                                         <span className="font-mono tabular-nums">
                                           · Perceel{" "}
@@ -1301,6 +1309,8 @@ export function PortfolioDashboard() {
                                         parcel.energielabelGeldigTot
                                       }
                                       omschrijving={parcel.omschrijving}
+                                      wozWaardeEuro={parcel.wozWaardeEuro}
+                                      wozPeildatum={parcel.wozPeildatum}
                                       unlockedKoopsomCents={
                                         parcel.unlockedKoopsomCents
                                       }
@@ -1308,6 +1318,7 @@ export function PortfolioDashboard() {
                                         parcel.unlockedTransactiedatum
                                       }
                                       latestTransactiedatum={latestTxDate}
+                                      isFollowedOrUnlocked
                                       hasUnreadMutation={
                                         parcel.hasUnreadMutation
                                       }

@@ -13,13 +13,14 @@ import { checkDatabaseHealth } from "@/lib/data/repository";
 import { prisma } from "@/lib/prisma";
 import { KadasterService } from "@/lib/kadaster/service";
 import { getAltumMode, probeAltumPingLive } from "@/lib/altum/service";
+import { probeAltumWozLive } from "@/lib/altum/woz";
 import { getEpOnlineMode } from "@/lib/ep-online/service";
 
 /**
  * Diagnostisch health-endpoint (`/api/health`) waarmee je op Vercel direct kunt
  * verifiëren of PostgreSQL, migraties, Altum AI, EP-Online, Upstash Redis/QStash,
  * Supabase, Mollie en Resend correct zijn gekoppeld.
- * Optioneel: `/api/health?probe=2241BT-9` test live één Altum ping-antwoord.
+ * Optioneel: `/api/health?probe=2241BT-9` test live zowel Altum ping als Altum WOZ.
  * Geeft nooit geheime waarden terug.
  */
 export async function GET(request: NextRequest) {
@@ -28,7 +29,7 @@ export async function GET(request: NextRequest) {
     /^([1-9]\d{3}\s*[A-Za-z]{2})[-_\s]+(\d+)(?:[-_\s]*(.*))?$/
   );
 
-  const [dbHealth, redisStatus, altumProbe] = await Promise.all([
+  const [dbHealth, redisStatus, altumProbe, wozProbe] = await Promise.all([
     checkDatabaseHealth(true),
     (async () => {
       const cfg = getUpstashRedisConfig();
@@ -55,10 +56,18 @@ export async function GET(request: NextRequest) {
           probeMatch[3]?.trim() || undefined
         )
       : Promise.resolve(undefined),
+    probeMatch
+      ? probeAltumWozLive(
+          probeMatch[1],
+          Number.parseInt(probeMatch[2], 10),
+          probeMatch[3]?.trim() || undefined
+        )
+      : Promise.resolve(undefined),
   ]);
 
   let appliedMigrations: string[] = [];
   let enrichmentColumnsReady = false;
+  let wozColumnsReady = false;
 
   if (dbHealth.status === "postgis_ready") {
     const [migRows, colRows] = await Promise.all([
@@ -73,12 +82,20 @@ export async function GET(request: NextRequest) {
            FROM information_schema.columns
            WHERE table_schema = 'public'
              AND table_name = 'parcels'
-             AND column_name IN ('energielabel', 'bouwjaar', 'omschrijving', 'latest_transactiedatum', 'enriched_at')`
+             AND column_name IN ('energielabel', 'bouwjaar', 'omschrijving', 'latest_transactiedatum', 'enriched_at', 'woz_waarde_euro', 'woz_peildatum')`
         )
         .catch(() => []),
     ]);
     appliedMigrations = migRows.map((r) => r.filename);
-    enrichmentColumnsReady = colRows.length >= 5;
+    const colSet = new Set(colRows.map((r) => r.column_name));
+    enrichmentColumnsReady =
+      colSet.has("energielabel") &&
+      colSet.has("bouwjaar") &&
+      colSet.has("omschrijving") &&
+      colSet.has("latest_transactiedatum") &&
+      colSet.has("enriched_at");
+    wozColumnsReady =
+      colSet.has("woz_waarde_euro") && colSet.has("woz_peildatum");
   }
 
   const supabase = getSupabaseConfig();
@@ -95,12 +112,14 @@ export async function GET(request: NextRequest) {
         hasRuntimeUrl: Boolean(getRuntimeDatabaseUrl()),
         hasDirectUrl: Boolean(getDirectDatabaseUrl()),
         enrichmentColumnsReady,
+        wozColumnsReady,
         appliedMigrations,
       },
       redis: redisStatus,
       altum: {
         mode: getAltumMode(),
         ...(altumProbe ? { probe: altumProbe } : {}),
+        ...(wozProbe ? { wozProbe } : {}),
       },
       epOnline: {
         mode: getEpOnlineMode(),

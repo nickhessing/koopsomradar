@@ -110,6 +110,9 @@ model Parcel {
   energielabelGeldigTot      DateTime? @map("energielabel_geldig_tot") @db.Date
   omschrijving               String?
   enrichedAt                 DateTime? @map("enriched_at") @db.Timestamptz(6)
+  wozWaardeEuro              Int?      @map("woz_waarde_euro")
+  wozPeildatum               DateTime? @map("woz_peildatum") @db.Date
+  wozFetchedAt               DateTime? @map("woz_fetched_at") @db.Timestamptz(6)
   centroidX                  Float     @default(544764.2) @map("centroid_x")
   centroidY                  Float     @default(6867782.4) @map("centroid_y")
   latestKoopsom              BigInt?   @map("latest_koopsom")
@@ -125,6 +128,7 @@ model Parcel {
   @@index([centroidX, centroidY], map: "idx_parcels_centroid_xy")
   @@index([lastCheckedAt], map: "idx_parcels_last_checked_at")
   @@index([enrichedAt], map: "idx_parcels_enriched_at")
+  @@index([wozFetchedAt], map: "idx_parcels_woz_fetched_at")
   @@map("parcels")
 }
 

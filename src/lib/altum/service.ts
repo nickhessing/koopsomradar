@@ -155,6 +155,36 @@ export function generateMockPingResult(
 }
 
 /**
+ * Herkent of een eerder opgeslagen `latest_transactiedatum` op een niet-ontgrendeld
+ * perceel exact overeenkomt met de oude deterministische mock-hash (`daysAgo = 14 + hash % 2200`)
+ * zodat oude mock-datums (zoals 16 jun 2024 voor WSN01-B-9606) zichzelf direct opschonen.
+ */
+export function isLegacyMockTransactionDate(
+  kadastraleAanduiding: string,
+  isoDate: string | null | undefined,
+  referenceIso?: string | null
+): boolean {
+  if (!isoDate) return false;
+  const code = kadastraleAanduiding.trim().toUpperCase();
+  if (!code) return false;
+  const txMs = Date.parse(`${isoDate.slice(0, 10)}T12:00:00Z`);
+  if (Number.isNaN(txMs)) return false;
+
+  const expectedDaysAgo = 14 + (deterministicHash(code) % 2200);
+  const refMs =
+    referenceIso && !Number.isNaN(Date.parse(referenceIso))
+      ? Date.parse(referenceIso)
+      : Date.now();
+  const actualDaysAgo = (refMs - txMs) / 86_400_000;
+  // Tolerantie van ±7 dagen rondom het moment van opslaan of vandaag
+  if (Math.abs(actualDaysAgo - expectedDaysAgo) <= 7) {
+    return true;
+  }
+  const fromNowDaysAgo = (Date.now() - txMs) / 86_400_000;
+  return Math.abs(fromNowDaysAgo - expectedDaysAgo) <= 7;
+}
+
+/**
  * Controleert of een door `/v2/transaction/ping` teruggegeven `date`-veld in werkelijkheid
  * de datum van vandaag (standaard `valuation_date`) echoot in plaats van een historische verkoopdatum.
  */

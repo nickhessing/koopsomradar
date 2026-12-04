@@ -2,10 +2,15 @@ import crypto from "crypto";
 import pLimit from "p-limit";
 import { prisma } from "@/lib/prisma";
 import { getRuntimeDatabaseUrl } from "@/lib/env";
+import {
+  AltumTransactionService,
+  isLegacyMockTransactionDate,
+} from "@/lib/altum/service";
 import { KadasterService } from "@/lib/kadaster/service";
 import {
   buildParcelSummaryText,
   enrichParcelsDatabaseFirst,
+  stripSaleDateSentence,
   type CachedParcelEnrichmentRecord,
   type EnrichedParcelData,
 } from "@/lib/parcels/enrichment";
@@ -100,7 +105,10 @@ interface RawPortfolioRow {
   energielabel: string | null;
   energielabel_geldig_tot: Date | string | null;
   omschrijving: string | null;
+  woz_waarde_euro: number | null;
+  woz_peildatum: Date | string | null;
   enriched_at: Date | string | null;
+  last_checked_at: Date | string | null;
   cx_3857: number;
   cy_3857: number;
   unlocked_koopsom: bigint | number | null;
@@ -127,7 +135,11 @@ interface RawSharedEnrichmentRow {
   energielabel: string | null;
   energielabel_geldig_tot: Date | string | null;
   omschrijving: string | null;
+  woz_waarde_euro: number | null;
+  woz_peildatum: Date | string | null;
+  woz_fetched_at: Date | string | null;
   latest_transactiedatum: Date | string | null;
+  has_verified_unlock: boolean;
   enriched_at: Date | string | null;
   last_checked_at: Date | string | null;
 }
@@ -148,7 +160,20 @@ function mapRawRowToItem(row: RawPortfolioRow): PortfolioParcelItem {
   const x = Number(row.cx_3857);
   const y = Number(row.cy_3857);
   const unlockedTx = toIsoDate(row.unlocked_transactiedatum);
-  const latestTx = toIsoDate(row.latest_transactiedatum) ?? unlockedTx;
+  const rawLatestTx = toIsoDate(row.latest_transactiedatum);
+  const isLegacyMock =
+    unlockedTx == null &&
+    AltumTransactionService.getMode() !== "mock" &&
+    isLegacyMockTransactionDate(
+      row.kadastrale_aanduiding,
+      rawLatestTx,
+      toIsoDateTime(row.last_checked_at)
+    );
+  const latestTx = isLegacyMock ? null : (rawLatestTx ?? unlockedTx);
+  const omschrijving = isLegacyMock
+    ? stripSaleDateSentence(row.omschrijving)
+    : row.omschrijving;
+
   return {
     parcelId: row.parcel_id,
     kadastraleAanduiding: row.kadastrale_aanduiding,
@@ -167,7 +192,10 @@ function mapRawRowToItem(row: RawPortfolioRow): PortfolioParcelItem {
     woningtype: row.woningtype,
     energielabel: row.energielabel,
     energielabelGeldigTot: toIsoDate(row.energielabel_geldig_tot),
-    omschrijving: row.omschrijving,
+    omschrijving,
+    wozWaardeEuro:
+      row.woz_waarde_euro != null ? Number(row.woz_waarde_euro) : null,
+    wozPeildatum: toIsoDate(row.woz_peildatum),
     enrichedAt: toIsoDateTime(row.enriched_at),
     centroidMercator: { x, y },
     centroidLngLat: webMercatorToLngLat(x, y),
@@ -200,6 +228,9 @@ class PrismaPostGisRepository implements PortfolioRepository {
         ADD COLUMN IF NOT EXISTS energielabel TEXT,
         ADD COLUMN IF NOT EXISTS energielabel_geldig_tot DATE,
         ADD COLUMN IF NOT EXISTS omschrijving TEXT,
+        ADD COLUMN IF NOT EXISTS woz_waarde_euro INTEGER,
+        ADD COLUMN IF NOT EXISTS woz_peildatum DATE,
+        ADD COLUMN IF NOT EXISTS woz_fetched_at TIMESTAMPTZ,
         ADD COLUMN IF NOT EXISTS enriched_at TIMESTAMPTZ
       `;
     } catch {
@@ -271,7 +302,13 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.energielabel,
         p.energielabel_geldig_tot,
         p.omschrijving,
+        p.woz_waarde_euro,
+        p.woz_peildatum,
+        p.woz_fetched_at,
         p.latest_transactiedatum,
+        EXISTS (
+          SELECT 1 FROM parcel_price_history h WHERE h.parcel_id = p.id
+        ) AS has_verified_unlock,
         p.enriched_at,
         p.last_checked_at
       FROM parcels p
@@ -298,7 +335,12 @@ class PrismaPostGisRepository implements PortfolioRepository {
         energielabel: r.energielabel,
         energielabelGeldigTot: toIsoDate(r.energielabel_geldig_tot),
         omschrijving: r.omschrijving,
+        wozWaardeEuro:
+          r.woz_waarde_euro != null ? Number(r.woz_waarde_euro) : null,
+        wozPeildatum: toIsoDate(r.woz_peildatum),
+        wozFetchedAt: toIsoDateTime(r.woz_fetched_at),
         latestTransactiedatum: toIsoDate(r.latest_transactiedatum),
+        hasVerifiedUnlock: Boolean(r.has_verified_unlock),
         enrichedAt: toIsoDateTime(r.enriched_at),
         lastCheckedAt: toIsoDateTime(r.last_checked_at),
       });
@@ -321,6 +363,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
       for (const item of items) {
         if (item.fromDatabaseCache) continue;
         const pt = item.centroidMercator ?? defaultMercator;
+        const pingCheckedLive = Boolean(item.pingCheckedLive);
         await tx.$executeRaw`
           INSERT INTO parcels (
             kadastrale_aanduiding,
@@ -336,6 +379,9 @@ class PrismaPostGisRepository implements PortfolioRepository {
             energielabel,
             energielabel_geldig_tot,
             omschrijving,
+            woz_waarde_euro,
+            woz_peildatum,
+            woz_fetched_at,
             enriched_at,
             latest_transactiedatum,
             last_checked_at,
@@ -356,6 +402,9 @@ class PrismaPostGisRepository implements PortfolioRepository {
             ${item.energielabel},
             ${item.energielabelGeldigTot}::date,
             ${item.omschrijving},
+            ${item.wozWaardeEuro},
+            ${item.wozPeildatum}::date,
+            ${item.wozFetchedAt}::timestamptz,
             ${item.enrichedAt}::timestamptz,
             ${item.latestTransactiedatum}::date,
             ${item.lastCheckedAt}::timestamptz,
@@ -375,8 +424,16 @@ class PrismaPostGisRepository implements PortfolioRepository {
             energielabel = COALESCE(EXCLUDED.energielabel, parcels.energielabel),
             energielabel_geldig_tot = COALESCE(EXCLUDED.energielabel_geldig_tot, parcels.energielabel_geldig_tot),
             omschrijving = COALESCE(EXCLUDED.omschrijving, parcels.omschrijving),
+            woz_waarde_euro = COALESCE(EXCLUDED.woz_waarde_euro, parcels.woz_waarde_euro),
+            woz_peildatum = COALESCE(EXCLUDED.woz_peildatum, parcels.woz_peildatum),
+            woz_fetched_at = COALESCE(EXCLUDED.woz_fetched_at, parcels.woz_fetched_at),
             enriched_at = COALESCE(EXCLUDED.enriched_at, parcels.enriched_at),
-            latest_transactiedatum = COALESCE(EXCLUDED.latest_transactiedatum, parcels.latest_transactiedatum),
+            latest_transactiedatum = CASE
+              WHEN ${pingCheckedLive} AND NOT EXISTS (
+                SELECT 1 FROM parcel_price_history h WHERE h.parcel_id = parcels.id
+              ) THEN EXCLUDED.latest_transactiedatum
+              ELSE COALESCE(EXCLUDED.latest_transactiedatum, parcels.latest_transactiedatum)
+            END,
             last_checked_at = COALESCE(EXCLUDED.last_checked_at, parcels.last_checked_at)
         `;
       }
@@ -433,7 +490,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
     }
 
     // Sla direct op (~15ms) met reeds bekende DB- of client-verrijking;
-    // ontbrekende externe verrijking (PDOK/EP-Online/Altum) loopt asynchroon via `after()`.
+    // ontbrekende externe verrijking (PDOK/EP-Online/Altum/WOZ) loopt asynchroon via `after()`.
     const nowIso = new Date().toISOString();
     await prisma.$transaction(async (tx) => {
       for (const item of deduped) {
@@ -442,6 +499,9 @@ class PrismaPostGisRepository implements PortfolioRepository {
         const hasClientEnrichment = Boolean(
           item.energielabel || item.omschrijving || item.bouwjaar != null
         );
+        const wozWaardeEuro =
+          item.wozWaardeEuro ?? cached?.wozWaardeEuro ?? null;
+        const wozPeildatum = item.wozPeildatum ?? cached?.wozPeildatum ?? null;
         const summary =
           item.omschrijving ??
           cached?.omschrijving ??
@@ -458,6 +518,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
             energielabel: item.energielabel ?? cached?.energielabel ?? null,
             energielabelGeldigTot:
               item.energielabelGeldigTot ?? cached?.energielabelGeldigTot ?? null,
+            wozWaardeEuro,
+            wozPeildatum,
             latestTransactiedatum:
               item.latestTransactiedatum ?? cached?.latestTransactiedatum ?? null,
           });
@@ -481,6 +543,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
             energielabel,
             energielabel_geldig_tot,
             omschrijving,
+            woz_waarde_euro,
+            woz_peildatum,
             enriched_at,
             latest_transactiedatum,
             last_checked_at,
@@ -501,6 +565,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
             ${item.energielabel ?? cached?.energielabel ?? null},
             ${item.energielabelGeldigTot ?? cached?.energielabelGeldigTot ?? null}::date,
             ${summary ?? null},
+            ${wozWaardeEuro},
+            ${wozPeildatum}::date,
             ${enrichedAt}::timestamptz,
             ${item.latestTransactiedatum ?? cached?.latestTransactiedatum ?? null}::date,
             ${lastCheckedAt}::timestamptz,
@@ -520,6 +586,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
             energielabel = COALESCE(EXCLUDED.energielabel, parcels.energielabel),
             energielabel_geldig_tot = COALESCE(EXCLUDED.energielabel_geldig_tot, parcels.energielabel_geldig_tot),
             omschrijving = COALESCE(EXCLUDED.omschrijving, parcels.omschrijving),
+            woz_waarde_euro = COALESCE(EXCLUDED.woz_waarde_euro, parcels.woz_waarde_euro),
+            woz_peildatum = COALESCE(EXCLUDED.woz_peildatum, parcels.woz_peildatum),
             enriched_at = COALESCE(EXCLUDED.enriched_at, parcels.enriched_at),
             latest_transactiedatum = COALESCE(EXCLUDED.latest_transactiedatum, parcels.latest_transactiedatum),
             last_checked_at = COALESCE(EXCLUDED.last_checked_at, parcels.last_checked_at)
@@ -591,7 +659,10 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.energielabel,
         p.energielabel_geldig_tot,
         p.omschrijving,
+        p.woz_waarde_euro,
+        p.woz_peildatum,
         p.enriched_at,
+        p.last_checked_at,
         p.centroid_x AS cx_3857,
         p.centroid_y AS cy_3857,
         unlocked.koopsom AS unlocked_koopsom,
@@ -640,7 +711,10 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.energielabel,
         p.energielabel_geldig_tot,
         p.omschrijving,
+        p.woz_waarde_euro,
+        p.woz_peildatum,
         p.enriched_at,
+        p.last_checked_at,
         p.centroid_x AS cx_3857,
         p.centroid_y AS cy_3857,
         unlocked.koopsom AS unlocked_koopsom,
@@ -692,7 +766,10 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.energielabel,
         p.energielabel_geldig_tot,
         p.omschrijving,
+        p.woz_waarde_euro,
+        p.woz_peildatum,
         p.enriched_at,
+        p.last_checked_at,
         p.centroid_x AS cx_3857,
         p.centroid_y AS cy_3857,
         unlocked.koopsom AS unlocked_koopsom,
@@ -745,7 +822,7 @@ class PrismaPostGisRepository implements PortfolioRepository {
     const codes = deduped.map((i) => i.kadastraleAanduiding);
 
     // Database-first verrijking (gedeeld over alle gebruikers): haalt alleen ontbrekende
-    // BAG-, EP-Online- en Altum-gegevens eenmalig gratis op en slaat ze op in `parcels`.
+    // BAG-, EP-Online- en WOZ-gegevens eenmalig op en slaat ze centraal op in `parcels`.
     const defaultMercator = lngLatToWebMercator(4.8937, 52.3733);
     const existingSharedMap = await this.getSharedParcelsByCodes(codes);
     const enrichedMap = await enrichParcelsDatabaseFirst(
@@ -764,10 +841,10 @@ class PrismaPostGisRepository implements PortfolioRepository {
         };
       }),
       existingSharedMap,
-      { includeTransactionPing: false }
+      { includeTransactionPing: false, includeWoz: true }
     );
 
-    // Zorg dat alle gevraagde percelen + verrijkte kenmerken in `parcels` staan (centroid in EPSG:3857)
+    // Zorg dat alle gevraagde percelen + verrijkte kenmerken (incl. WOZ) in `parcels` staan
     await prisma.$transaction(async (tx) => {
       for (const item of deduped) {
         const pt = item.centroidMercator ?? defaultMercator;
@@ -788,6 +865,9 @@ class PrismaPostGisRepository implements PortfolioRepository {
             energielabel,
             energielabel_geldig_tot,
             omschrijving,
+            woz_waarde_euro,
+            woz_peildatum,
+            woz_fetched_at,
             enriched_at,
             centroid_x,
             centroid_y
@@ -806,6 +886,9 @@ class PrismaPostGisRepository implements PortfolioRepository {
             ${enriched?.energielabel ?? null},
             ${enriched?.energielabelGeldigTot ?? null}::date,
             ${enriched?.omschrijving ?? null},
+            ${enriched?.wozWaardeEuro ?? null},
+            ${enriched?.wozPeildatum ?? null}::date,
+            ${enriched?.wozFetchedAt ?? null}::timestamptz,
             ${enriched?.enrichedAt ?? null}::timestamptz,
             ${pt.x},
             ${pt.y}
@@ -823,6 +906,9 @@ class PrismaPostGisRepository implements PortfolioRepository {
             energielabel = COALESCE(EXCLUDED.energielabel, parcels.energielabel),
             energielabel_geldig_tot = COALESCE(EXCLUDED.energielabel_geldig_tot, parcels.energielabel_geldig_tot),
             omschrijving = COALESCE(EXCLUDED.omschrijving, parcels.omschrijving),
+            woz_waarde_euro = COALESCE(EXCLUDED.woz_waarde_euro, parcels.woz_waarde_euro),
+            woz_peildatum = COALESCE(EXCLUDED.woz_peildatum, parcels.woz_peildatum),
+            woz_fetched_at = COALESCE(EXCLUDED.woz_fetched_at, parcels.woz_fetched_at),
             enriched_at = COALESCE(EXCLUDED.enriched_at, parcels.enriched_at)
         `;
       }
@@ -845,6 +931,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
       energielabel: string | null;
       energielabel_geldig_tot: Date | string | null;
       omschrijving: string | null;
+      woz_waarde_euro: number | null;
+      woz_peildatum: Date | string | null;
       has_unread_mutation: boolean;
       user_unlocked_price_id: string | null;
       user_unlocked_koopsom: bigint | null;
@@ -871,6 +959,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
         p.energielabel,
         p.energielabel_geldig_tot,
         p.omschrijving,
+        p.woz_waarde_euro,
+        p.woz_peildatum,
         COALESCE(fp.has_unread_mutation, false) AS has_unread_mutation,
         uu.price_history_id::text AS user_unlocked_price_id,
         uu.koopsom AS user_unlocked_koopsom,
@@ -993,6 +1083,8 @@ class PrismaPostGisRepository implements PortfolioRepository {
       energielabel: row.energielabel,
       energielabelGeldigTot: toIsoDate(row.energielabel_geldig_tot),
       omschrijving: row.omschrijving,
+      wozWaardeEuro: row.woz_waarde_euro != null ? Number(row.woz_waarde_euro) : null,
+      wozPeildatum: toIsoDate(row.woz_peildatum),
     }));
 
     const fetchedOutcomes = await Promise.all(
@@ -1030,6 +1122,9 @@ class PrismaPostGisRepository implements PortfolioRepository {
                 energielabel: row.energielabel,
                 energielabelGeldigTot: toIsoDate(row.energielabel_geldig_tot),
                 omschrijving: row.omschrijving,
+                wozWaardeEuro:
+                  row.woz_waarde_euro != null ? Number(row.woz_waarde_euro) : null,
+                wozPeildatum: toIsoDate(row.woz_peildatum),
               };
             }
 
@@ -1054,6 +1149,9 @@ class PrismaPostGisRepository implements PortfolioRepository {
                 perceelOppervlakteM2: row.perceel_oppervlakte_m2,
                 energielabel: row.energielabel,
                 energielabelGeldigTot: toIsoDate(row.energielabel_geldig_tot),
+                wozWaardeEuro:
+                  row.woz_waarde_euro != null ? Number(row.woz_waarde_euro) : null,
+                wozPeildatum: toIsoDate(row.woz_peildatum),
                 latestTransactiedatum: koopsom.transactiedatum,
               }) ?? row.omschrijving;
 
@@ -1114,6 +1212,9 @@ class PrismaPostGisRepository implements PortfolioRepository {
               energielabel: row.energielabel,
               energielabelGeldigTot: toIsoDate(row.energielabel_geldig_tot),
               omschrijving: refreshedSummary,
+              wozWaardeEuro:
+                row.woz_waarde_euro != null ? Number(row.woz_waarde_euro) : null,
+              wozPeildatum: toIsoDate(row.woz_peildatum),
             };
           } catch (err) {
             return {
@@ -1131,6 +1232,9 @@ class PrismaPostGisRepository implements PortfolioRepository {
               energielabel: row.energielabel,
               energielabelGeldigTot: toIsoDate(row.energielabel_geldig_tot),
               omschrijving: row.omschrijving,
+              wozWaardeEuro:
+                row.woz_waarde_euro != null ? Number(row.woz_waarde_euro) : null,
+              wozPeildatum: toIsoDate(row.woz_peildatum),
               error: (err as Error).message,
             };
           }
@@ -1231,6 +1335,9 @@ interface DemoParcelRecord {
   energielabel: string | null;
   energielabelGeldigTot: string | null;
   omschrijving: string | null;
+  wozWaardeEuro: number | null;
+  wozPeildatum: string | null;
+  wozFetchedAt: string | null;
   enrichedAt: string | null;
   lastCheckedAt: string | null;
   centroidMercator: { x: number; y: number };
@@ -1279,6 +1386,8 @@ function createSeededDemoStore(): DemoStore {
     woningtype: string;
     energielabel: string;
     energielabelGeldigTot: string;
+    wozWaardeEuro: number;
+    wozPeildatum: string;
     lngLat: [number, number];
     koopsomCents: number | null;
     txDate: string | null;
@@ -1301,6 +1410,8 @@ function createSeededDemoStore(): DemoStore {
       woningtype: "Utiliteitsgebouw",
       energielabel: "A+",
       energielabelGeldigTot: "2034-04-12",
+      wozWaardeEuro: 1_240_000,
+      wozPeildatum: "2025-01-01",
       lngLat: [4.89448, 52.37364],
       koopsomCents: 135_000_000, // € 1.350.000
       txDate: "2024-09-18",
@@ -1323,6 +1434,8 @@ function createSeededDemoStore(): DemoStore {
       woningtype: "Appartement",
       energielabel: "B",
       energielabelGeldigTot: "2033-08-20",
+      wozWaardeEuro: 715_000,
+      wozPeildatum: "2025-01-01",
       lngLat: [4.89485, 52.37352],
       koopsomCents: 68_500_000, // € 685.000 (eerder gekocht + nieuwe mutatie)
       txDate: "2023-05-12",
@@ -1345,6 +1458,8 @@ function createSeededDemoStore(): DemoStore {
       woningtype: "Utiliteitsgebouw",
       energielabel: "C",
       energielabelGeldigTot: "2032-11-04",
+      wozWaardeEuro: 268_000,
+      wozPeildatum: "2025-01-01",
       lngLat: [4.89265, 52.37388],
       koopsomCents: 24_500_000, // € 245.000
       txDate: "2022-11-04",
@@ -1367,6 +1482,8 @@ function createSeededDemoStore(): DemoStore {
       woningtype: "Herenhuis",
       energielabel: "D",
       energielabelGeldigTot: "2034-02-10",
+      wozWaardeEuro: 1_120_000,
+      wozPeildatum: "2025-01-01",
       lngLat: [4.89455, 52.37282],
       koopsomCents: null,
       txDate: null,
@@ -1389,6 +1506,8 @@ function createSeededDemoStore(): DemoStore {
       woningtype: "Appartement",
       energielabel: "A",
       energielabelGeldigTot: "2035-01-19",
+      wozWaardeEuro: 645_000,
+      wozPeildatum: "2025-01-01",
       lngLat: [4.89368, 52.37272],
       koopsomCents: null,
       txDate: null,
@@ -1418,6 +1537,8 @@ function createSeededDemoStore(): DemoStore {
       perceelOppervlakteM2: s.perceelOppervlakteM2,
       energielabel: s.energielabel,
       energielabelGeldigTot: s.energielabelGeldigTot,
+      wozWaardeEuro: s.wozWaardeEuro,
+      wozPeildatum: s.wozPeildatum,
       latestTransactiedatum: s.latestTxDate,
     });
 
@@ -1436,6 +1557,9 @@ function createSeededDemoStore(): DemoStore {
       energielabel: s.energielabel,
       energielabelGeldigTot: s.energielabelGeldigTot,
       omschrijving,
+      wozWaardeEuro: s.wozWaardeEuro,
+      wozPeildatum: s.wozPeildatum,
+      wozFetchedAt: nowIso,
       enrichedAt: nowIso,
       lastCheckedAt: nowIso,
       centroidMercator: pt,
@@ -1520,6 +1644,8 @@ class InMemoryDemoRepository implements PortfolioRepository {
       energielabel: parcel.energielabel,
       energielabelGeldigTot: parcel.energielabelGeldigTot,
       omschrijving: parcel.omschrijving,
+      wozWaardeEuro: parcel.wozWaardeEuro,
+      wozPeildatum: parcel.wozPeildatum,
       enrichedAt: parcel.enrichedAt,
       centroidMercator: parcel.centroidMercator,
       centroidLngLat: webMercatorToLngLat(
@@ -1562,7 +1688,11 @@ class InMemoryDemoRepository implements PortfolioRepository {
         energielabel: rec.energielabel,
         energielabelGeldigTot: rec.energielabelGeldigTot,
         omschrijving: rec.omschrijving,
+        wozWaardeEuro: rec.wozWaardeEuro,
+        wozPeildatum: rec.wozPeildatum,
+        wozFetchedAt: rec.wozFetchedAt,
         latestTransactiedatum: rec.latestTransactiedatum,
+        hasVerifiedUnlock: rec.latestKoopsomCents != null,
         enrichedAt: rec.enrichedAt,
         lastCheckedAt: rec.lastCheckedAt,
       });
@@ -1599,6 +1729,9 @@ class InMemoryDemoRepository implements PortfolioRepository {
           energielabel: item.energielabel,
           energielabelGeldigTot: item.energielabelGeldigTot,
           omschrijving: item.omschrijving,
+          wozWaardeEuro: item.wozWaardeEuro,
+          wozPeildatum: item.wozPeildatum,
+          wozFetchedAt: item.wozFetchedAt,
           enrichedAt: item.enrichedAt,
           lastCheckedAt: item.lastCheckedAt,
           centroidMercator: item.centroidMercator ?? defaultMercator,
@@ -1624,9 +1757,14 @@ class InMemoryDemoRepository implements PortfolioRepository {
         existing.energielabelGeldigTot =
           item.energielabelGeldigTot ?? existing.energielabelGeldigTot;
         existing.omschrijving = item.omschrijving ?? existing.omschrijving;
+        existing.wozWaardeEuro = item.wozWaardeEuro ?? existing.wozWaardeEuro;
+        existing.wozPeildatum = item.wozPeildatum ?? existing.wozPeildatum;
+        existing.wozFetchedAt = item.wozFetchedAt ?? existing.wozFetchedAt;
         existing.enrichedAt = item.enrichedAt ?? existing.enrichedAt;
         existing.latestTransactiedatum =
-          item.latestTransactiedatum ?? existing.latestTransactiedatum;
+          item.pingCheckedLive && existing.latestKoopsomCents == null
+            ? item.latestTransactiedatum
+            : (item.latestTransactiedatum ?? existing.latestTransactiedatum);
         existing.lastCheckedAt = item.lastCheckedAt ?? existing.lastCheckedAt;
       }
     }
@@ -1705,6 +1843,8 @@ class InMemoryDemoRepository implements PortfolioRepository {
             perceelOppervlakteM2: input.perceelOppervlakteM2 ?? null,
             energielabel: input.energielabel ?? null,
             energielabelGeldigTot: input.energielabelGeldigTot ?? null,
+            wozWaardeEuro: input.wozWaardeEuro ?? null,
+            wozPeildatum: input.wozPeildatum ?? null,
             latestTransactiedatum: input.latestTransactiedatum ?? null,
           });
         record = {
@@ -1722,6 +1862,9 @@ class InMemoryDemoRepository implements PortfolioRepository {
           energielabel: input.energielabel ?? null,
           energielabelGeldigTot: input.energielabelGeldigTot ?? null,
           omschrijving: summary,
+          wozWaardeEuro: input.wozWaardeEuro ?? null,
+          wozPeildatum: input.wozPeildatum ?? null,
+          wozFetchedAt: input.wozWaardeEuro != null ? nowIso : null,
           enrichedAt: hasClientEnrichment ? nowIso : null,
           lastCheckedAt: input.latestTransactiedatum ? nowIso : null,
           centroidMercator: input.centroidMercator,
@@ -1748,6 +1891,8 @@ class InMemoryDemoRepository implements PortfolioRepository {
         record.energielabelGeldigTot =
           input.energielabelGeldigTot ?? record.energielabelGeldigTot;
         record.omschrijving = input.omschrijving ?? record.omschrijving;
+        record.wozWaardeEuro = input.wozWaardeEuro ?? record.wozWaardeEuro;
+        record.wozPeildatum = input.wozPeildatum ?? record.wozPeildatum;
         record.latestTransactiedatum =
           input.latestTransactiedatum ?? record.latestTransactiedatum;
       }
@@ -1875,7 +2020,7 @@ class InMemoryDemoRepository implements PortfolioRepository {
         };
       }),
       existingSharedMap,
-      { includeTransactionPing: false }
+      { includeTransactionPing: false, includeWoz: true }
     );
 
     await this.upsertSharedParcelEnrichment(
@@ -1918,6 +2063,9 @@ class InMemoryDemoRepository implements PortfolioRepository {
           energielabel: enriched?.energielabel ?? null,
           energielabelGeldigTot: enriched?.energielabelGeldigTot ?? null,
           omschrijving: enriched?.omschrijving ?? null,
+          wozWaardeEuro: enriched?.wozWaardeEuro ?? null,
+          wozPeildatum: enriched?.wozPeildatum ?? null,
+          wozFetchedAt: enriched?.wozFetchedAt ?? null,
           enrichedAt: enriched?.enrichedAt ?? null,
           lastCheckedAt: enriched?.lastCheckedAt ?? null,
           centroidMercator: item.centroidMercator ?? defaultMercator,
@@ -1948,6 +2096,8 @@ class InMemoryDemoRepository implements PortfolioRepository {
           energielabel: record.energielabel,
           energielabelGeldigTot: record.energielabelGeldigTot,
           omschrijving: record.omschrijving,
+          wozWaardeEuro: record.wozWaardeEuro,
+          wozPeildatum: record.wozPeildatum,
         });
       } else {
         needCharge.push(item);
@@ -2014,6 +2164,8 @@ class InMemoryDemoRepository implements PortfolioRepository {
                 energielabel: record.energielabel,
                 energielabelGeldigTot: record.energielabelGeldigTot,
                 omschrijving: record.omschrijving,
+                wozWaardeEuro: record.wozWaardeEuro,
+                wozPeildatum: record.wozPeildatum,
               };
             }
 
@@ -2042,6 +2194,8 @@ class InMemoryDemoRepository implements PortfolioRepository {
                 perceelOppervlakteM2: record.perceelOppervlakteM2,
                 energielabel: record.energielabel,
                 energielabelGeldigTot: record.energielabelGeldigTot,
+                wozWaardeEuro: record.wozWaardeEuro,
+                wozPeildatum: record.wozPeildatum,
                 latestTransactiedatum: koopsom.transactiedatum,
               }) ?? record.omschrijving;
 
@@ -2067,6 +2221,8 @@ class InMemoryDemoRepository implements PortfolioRepository {
               energielabel: record.energielabel,
               energielabelGeldigTot: record.energielabelGeldigTot,
               omschrijving: record.omschrijving,
+              wozWaardeEuro: record.wozWaardeEuro,
+              wozPeildatum: record.wozPeildatum,
             };
           } catch (err) {
             return {
@@ -2084,6 +2240,8 @@ class InMemoryDemoRepository implements PortfolioRepository {
               energielabel: record.energielabel,
               energielabelGeldigTot: record.energielabelGeldigTot,
               omschrijving: record.omschrijving,
+              wozWaardeEuro: record.wozWaardeEuro,
+              wozPeildatum: record.wozPeildatum,
               error: (err as Error).message,
             };
           }
@@ -2208,7 +2366,7 @@ export async function getPortfolioRepository(): Promise<PortfolioRepository> {
 }
 
 /**
- * Verrijkt ontbrekende perceelkenmerken (PDOK BRK/BAG + RVO EP-Online + Altum ping)
+ * Verrijkt ontbrekende perceelkenmerken (PDOK BRK/BAG + RVO EP-Online + Altum ping + WOZ-waarde)
  * geruisloos op de achtergrond via Next.js `after()` en slaat ze centraal op in `parcels`,
  * zodat de Follow-actie zelf binnen ~15ms voltooid is.
  */
@@ -2235,7 +2393,7 @@ export async function enrichFollowedParcelsInBackground(
         woonOppervlakteM2: item.woonOppervlakteM2,
       })),
       existingSharedMap,
-      { includeTransactionPing: true }
+      { includeTransactionPing: true, includeWoz: true }
     );
 
     const mercatorByCode = new Map(

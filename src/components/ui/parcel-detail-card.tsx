@@ -5,6 +5,7 @@ import {
   Calendar,
   FileText,
   Home,
+  Landmark,
   Maximize,
   Ruler,
   Sparkles,
@@ -14,6 +15,7 @@ import {
   computeEuroPerM2,
   formatAreaM2,
   formatDutchDate,
+  formatEuro,
   formatEuroFromCents,
   formatEuroPerM2,
 } from "@/lib/utils";
@@ -33,10 +35,14 @@ export interface ParcelDetailCardProps {
   energielabel?: string | null;
   energielabelGeldigTot?: string | null;
   omschrijving?: string | null;
+  wozWaardeEuro?: number | null;
+  wozPeildatum?: string | null;
   unlockedKoopsomCents?: number | null;
   unlockedTransactiedatum?: string | null;
   latestTransactiedatum?: string | null;
   hasUnreadMutation?: boolean;
+  /** True wanneer het perceel gevolgd of gekocht is (toont WOZ-tegel ook tijdens ophalen) */
+  isFollowedOrUnlocked?: boolean;
   /** Toon het Google Maps Street View vooraanzicht iframe (standaard true) */
   showStreetView?: boolean;
   /** Hoogte van het Street View iframe */
@@ -53,7 +59,7 @@ function capitalizeNl(value: string): string {
 
 /**
  * Volledige, onafgekapte perceeldetailkaart met Google Maps Vooraanzicht iframe,
- * complete beschrijving en alle gestructureerde kadaster-, BAG- en RVO-kenmerken.
+ * complete beschrijving en alle gestructureerde kadaster-, BAG-, WOZ- en RVO-kenmerken.
  */
 export function ParcelDetailCard({
   kadastraleAanduiding,
@@ -67,10 +73,13 @@ export function ParcelDetailCard({
   energielabel,
   energielabelGeldigTot,
   omschrijving,
+  wozWaardeEuro,
+  wozPeildatum,
   unlockedKoopsomCents,
   unlockedTransactiedatum,
   latestTransactiedatum,
   hasUnreadMutation = false,
+  isFollowedOrUnlocked = false,
   showStreetView = true,
   streetViewHeightClass = "h-[172px]",
   statusNote,
@@ -91,6 +100,8 @@ export function ParcelDetailCard({
       perceelOppervlakteM2,
       energielabel,
       energielabelGeldigTot,
+      wozWaardeEuro,
+      wozPeildatum,
       latestTransactiedatum: effectiveTxDate,
     });
   }, [
@@ -104,6 +115,8 @@ export function ParcelDetailCard({
     perceelOppervlakteM2,
     energielabel,
     energielabelGeldigTot,
+    wozWaardeEuro,
+    wozPeildatum,
     effectiveTxDate,
   ]);
 
@@ -112,9 +125,24 @@ export function ParcelDetailCard({
     unlockedKoopsomCents,
     perceelOppervlakteM2
   );
+  const wozDiffPct = React.useMemo(() => {
+    if (
+      unlockedKoopsomCents == null ||
+      wozWaardeEuro == null ||
+      wozWaardeEuro <= 0
+    ) {
+      return null;
+    }
+    const koopsomEuro = unlockedKoopsomCents / 100;
+    return Math.round(((koopsomEuro - wozWaardeEuro) / wozWaardeEuro) * 100);
+  }, [unlockedKoopsomCents, wozWaardeEuro]);
 
   const objectTypeLabel =
     woningtype ?? (gebruiksdoel ? capitalizeNl(gebruiksdoel) : null);
+
+  const showWozTile =
+    (wozWaardeEuro != null && wozWaardeEuro > 0) || isFollowedOrUnlocked;
+  const wozPeilYear = wozPeildatum ? wozPeildatum.slice(0, 4) : null;
 
   return (
     <div
@@ -140,8 +168,15 @@ export function ParcelDetailCard({
             <div className="text-[10px] font-semibold tracking-wider text-emerald-700/80 uppercase">
               {hasUnreadMutation ? "Eerder ontgrendelde koopsom" : "Koopsom"}
             </div>
-            <div className="font-mono text-[15px] font-bold text-emerald-800 tabular-nums">
-              {formatEuroFromCents(unlockedKoopsomCents)}
+            <div className="flex flex-wrap items-baseline gap-1.5">
+              <span className="font-mono text-[15px] font-bold text-emerald-800 tabular-nums">
+                {formatEuroFromCents(unlockedKoopsomCents)}
+              </span>
+              {wozDiffPct != null && (
+                <span className="rounded bg-emerald-100/90 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-800 tabular-nums">
+                  {wozDiffPct > 0 ? `+${wozDiffPct}%` : `${wozDiffPct}%`} t.o.v. WOZ
+                </span>
+              )}
             </div>
           </div>
           <div className="text-right font-mono text-[10.5px] text-emerald-800/90 tabular-nums">
@@ -214,6 +249,33 @@ export function ParcelDetailCard({
             )}
           </dd>
         </div>
+
+        {showWozTile && (
+          <div className="rounded-lg border border-blue-100/90 bg-blue-50/40 px-2 py-1.5">
+            <dt className="flex items-center gap-1 text-[10px] text-blue-700/75">
+              <Landmark className="h-2.5 w-2.5" strokeWidth={1.75} />
+              WOZ-waarde
+            </dt>
+            <dd className="mt-0.5 flex flex-wrap items-baseline gap-1.5">
+              {wozWaardeEuro != null && wozWaardeEuro > 0 ? (
+                <>
+                  <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                    {formatEuro(wozWaardeEuro)}
+                  </span>
+                  {wozPeilYear && (
+                    <span className="text-[10px] text-slate-400 tabular-nums">
+                      peil {wozPeilYear}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="font-normal text-slate-400">
+                  Wordt opgehaald…
+                </span>
+              )}
+            </dd>
+          </div>
+        )}
 
         {perceelOppervlakteM2 != null && perceelOppervlakteM2 > 0 && (
           <div className="rounded-lg border border-slate-100 bg-slate-50/50 px-2 py-1.5">

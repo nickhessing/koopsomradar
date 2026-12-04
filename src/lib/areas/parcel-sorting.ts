@@ -38,6 +38,8 @@ export interface PrioritizedAreaParcel {
   energielabel?: string | null;
   energielabelGeldigTot?: string | null;
   omschrijving?: string | null;
+  wozWaardeEuro?: number | null;
+  wozPeildatum?: string | null;
   centroidLngLat: [number, number];
   tier: AreaParcelTier;
   isFollowed: boolean;
@@ -178,6 +180,8 @@ export function buildPrioritizedAreaParcels(params: {
       transactiedatum: string | null;
       perceelOppervlakteM2?: number | null;
       woonOppervlakteM2?: number | null;
+      wozWaardeEuro?: number | null;
+      wozPeildatum?: string | null;
     }
   >;
   searchFilter?: string;
@@ -261,6 +265,8 @@ export function buildPrioritizedAreaParcels(params: {
       energielabel: p.energielabel ?? null,
       energielabelGeldigTot: p.energielabelGeldigTot ?? null,
       omschrijving: p.omschrijving ?? null,
+      wozWaardeEuro: ephem?.wozWaardeEuro ?? p.wozWaardeEuro ?? null,
+      wozPeildatum: ephem?.wozPeildatum ?? p.wozPeildatum ?? null,
       centroidLngLat: p.centroidLngLat,
       tier: classify({ unlockedKoopsomCents, hasUnreadMutation }),
       isFollowed: p.isFollowed,
@@ -314,6 +320,10 @@ export function buildPrioritizedAreaParcels(params: {
       energielabel: existingPortfolio?.energielabel ?? null,
       energielabelGeldigTot: existingPortfolio?.energielabelGeldigTot ?? null,
       omschrijving: existingPortfolio?.omschrijving ?? null,
+      wozWaardeEuro:
+        ephem?.wozWaardeEuro ?? existingPortfolio?.wozWaardeEuro ?? null,
+      wozPeildatum:
+        ephem?.wozPeildatum ?? existingPortfolio?.wozPeildatum ?? null,
       centroidLngLat: d.centroidLngLat,
       tier: classify({ unlockedKoopsomCents, hasUnreadMutation }),
       isFollowed: existingPortfolio?.isFollowed ?? false,
