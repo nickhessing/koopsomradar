@@ -291,17 +291,93 @@ export const EpOnlineService = {
       }
     }
 
-    const limit = pLimit(6);
-    const results = await Promise.all(
-      Array.from(unique.values()).map((item) =>
-        limit(() => lookupSingle(item, signal))
-      )
-    );
-
+    const mode = getEpOnlineMode();
     const map = new Map<string, EpOnlineLabelResult>();
-    for (const r of results) {
-      map.set(r.kadastraleAanduiding, r);
+    const remaining: EpOnlineLookupInput[] = [];
+
+    for (const [code, item] of unique.entries()) {
+      const cacheKey = `cache:eponline:v1:${mode}:${code}`;
+      const l1 = localEpCache.get(cacheKey);
+      if (l1) {
+        map.set(code, { ...l1, source: mode === "live" ? "ep_online_cache" : "mock" });
+      } else {
+        remaining.push(item);
+      }
     }
+
+    // 1. In live-modus: eerst 1 snelle 0ms batch-query tegen onze lokale `ep_energy_labels` mirror
+    let stillMissing = remaining;
+    if (mode === "live" && remaining.length > 0) {
+      const { lookupEpLabelsFromMirrorBatch } = await import("./bulk-sync");
+      const mirrorHits = await lookupEpLabelsFromMirrorBatch(remaining);
+      if (mirrorHits.size > 0) {
+        const nextMissing: EpOnlineLookupInput[] = [];
+        for (const item of remaining) {
+          const code = item.kadastraleAanduiding;
+          const hit = mirrorHits.get(code);
+          if (hit) {
+            const res: EpOnlineLabelResult = {
+              kadastraleAanduiding: code,
+              energielabel: hit.energielabel,
+              energielabelGeldigTot: hit.energielabelGeldigTot,
+              woningtype: hit.woningtype,
+              source: "ep_online_cache",
+            };
+            localEpCache.set(`cache:eponline:v1:${mode}:${code}`, res);
+            map.set(code, res);
+          } else {
+            nextMissing.push(item);
+          }
+        }
+        stillMissing = nextMissing;
+      }
+    }
+
+    // 2. Alleen echte cache-misses opvragen bij Redis / live RVO API v5
+    if (stillMissing.length > 0) {
+      const limit = pLimit(6);
+      const results = await Promise.all(
+        stillMissing.map((item) => limit(() => lookupSingle(item, signal)))
+      );
+
+      const liveToMirror: Array<{
+        input: EpOnlineLookupInput;
+        res: EpOnlineLabelResult;
+      }> = [];
+
+      for (let i = 0; i < results.length; i++) {
+        const r = results[i];
+        map.set(r.kadastraleAanduiding, r);
+        if (r.source === "ep_online_live" && r.energielabel) {
+          liveToMirror.push({ input: stillMissing[i], res: r });
+        }
+      }
+
+      // 3. Organische write-through naar lokale `ep_energy_labels` mirror
+      if (liveToMirror.length > 0) {
+        void import("./bulk-sync")
+          .then(({ buildMirrorRecordFromLookup, upsertEpLabelsMirrorBulk }) => {
+            const records = liveToMirror
+              .map(({ input, res }) => {
+                const parsed = parseDutchAddressForAltum(input);
+                return buildMirrorRecordFromLookup({
+                  bagVerblijfsobjectId: input.bagVerblijfsobjectId,
+                  postcode: parsed?.postcode ?? input.postcode ?? null,
+                  huisnummer: parsed
+                    ? `${parsed.housenumber}${parsed.houseaddition ?? ""}`
+                    : input.huisnummer ?? null,
+                  energielabel: res.energielabel,
+                  energielabelGeldigTot: res.energielabelGeldigTot,
+                  woningtype: res.woningtype,
+                });
+              })
+              .filter((r): r is NonNullable<typeof r> => r !== null);
+            return upsertEpLabelsMirrorBulk(records);
+          })
+          .catch(() => {});
+      }
+    }
+
     return map;
   },
 };

@@ -335,6 +335,33 @@ model PipelineRun {
   @@map("pipeline_runs")
 }
 
+model EpEnergyLabel {
+  lookupKey            String    @id @map("lookup_key")
+  bagVerblijfsobjectId String?   @map("bag_verblijfsobject_id")
+  postcode             String?
+  huisnummer           String?
+  energielabel         String
+  geldigTot            DateTime? @map("geldig_tot") @db.Date
+  woningtype           String?
+  registratiedatum     DateTime? @db.Date
+  updatedAt            DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@index([bagVerblijfsobjectId], map: "idx_ep_energy_labels_vbo")
+  @@index([postcode, huisnummer], map: "idx_ep_energy_labels_postcode_hnr")
+  @@map("ep_energy_labels")
+}
+
+model EpSyncState {
+  id               String    @id @default("default")
+  lastMutationDate DateTime? @map("last_mutation_date") @db.Date
+  lastMutationSeq  BigInt?   @map("last_mutation_seq")
+  lastTotalFile    String?   @map("last_total_file")
+  rowsIndexed      BigInt    @default(0) @map("rows_indexed")
+  updatedAt        DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@map("ep_sync_state")
+}
+
 model FollowedArea {
   id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   userId       String   @map("user_id") @db.Uuid

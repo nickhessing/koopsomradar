@@ -2,6 +2,7 @@ import crypto from "crypto";
 import pLimit from "p-limit";
 import { AltumTransactionService } from "@/lib/altum/service";
 import { getPortfolioRepository } from "@/lib/data/repository";
+import { syncEpOnlineDailyMutations } from "@/lib/ep-online/bulk-sync";
 import { enrichParcelsDatabaseFirst } from "@/lib/parcels/enrichment";
 import { syncEnrichmentToDataPlatform } from "@/lib/pipeline/enrichment-sync";
 import { detectParcelEvents } from "@/lib/pipeline/event-detector";
@@ -380,7 +381,10 @@ export async function runSchedulerFanOut(params: {
       }
     }
 
-    const wozRefreshedCount = await runDueWozMaintenanceSlice(params.origin);
+    const [wozRefreshedCount, epDailySync] = await Promise.all([
+      runDueWozMaintenanceSlice(params.origin),
+      syncEpOnlineDailyMutations().catch(() => null),
+    ]);
 
     let digestSummary: DigestDispatchSummary | null = null;
     if (usedQStash) {
@@ -392,10 +396,9 @@ export async function runSchedulerFanOut(params: {
       });
     }
 
-    const totalEvents = inlineResults.reduce(
-      (sum, r) => sum + r.mutationsDetected,
-      0
-    );
+    const totalEvents =
+      inlineResults.reduce((sum, r) => sum + r.mutationsDetected, 0) +
+      (epDailySync?.eventsEmitted ?? 0);
     const totalDeliveriesSent = digestSummary?.deliveriesProcessed ?? 0;
 
     if (persistedRunId) {
@@ -403,8 +406,12 @@ export async function runSchedulerFanOut(params: {
         .finishPipelineRun({
           runId: persistedRunId,
           status: "completed",
-          itemsScanned: candidates.length,
-          itemsUpdated: candidates.length + wozRefreshedCount,
+          itemsScanned:
+            candidates.length + (epDailySync?.mutationsParsed ?? 0),
+          itemsUpdated:
+            candidates.length +
+            wozRefreshedCount +
+            (epDailySync?.trackedParcelsUpdated ?? 0),
           eventsEmitted: totalEvents,
           deliveriesSent: totalDeliveriesSent,
           errorCount: 0,
@@ -412,6 +419,8 @@ export async function runSchedulerFanOut(params: {
             queueMode: usedQStash ? "qstash" : "inline",
             batchesEnqueued,
             wozRefreshedCount,
+            epDailyStatus: epDailySync?.status ?? "skipped",
+            epTrackedUpdated: epDailySync?.trackedParcelsUpdated ?? 0,
             emailsSent: digestSummary?.emailsSent ?? 0,
           },
         })

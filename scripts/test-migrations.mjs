@@ -165,6 +165,8 @@ async function runSchemaAndBehaviorChecks(dbUrl) {
       prisma.notificationPreference.findMany({ take: 1 }),
       prisma.notificationDelivery.findMany({ take: 1 }),
       prisma.pipelineRun.findMany({ take: 1 }),
+      prisma.epEnergyLabel.findMany({ take: 1 }),
+      prisma.epSyncState.findMany({ take: 1 }),
     ]);
 
     console.log("[db-test] 4/4 Functionele rooktest (centroids, straat-gebied & 0008 cleanup)...");
