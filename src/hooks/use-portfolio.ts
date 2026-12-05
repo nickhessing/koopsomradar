@@ -935,9 +935,14 @@ function waitUntilTabVisible(signal: AbortSignal): Promise<void> {
  *   werkt de kaart + portefeuilleregel live na elke batch bij zodat WOZ-waarden direct opkomen.
  */
 export function usePortfolioEnrichmentQueue(
-  parcels: PortfolioParcelItem[] | undefined
+  parcels: PortfolioParcelItem[] | undefined,
+  priorityCodes?: string[]
 ): PortfolioEnrichmentProgress {
   const queryClient = useQueryClient();
+  const priorityCodesRef = React.useRef<string[]>(priorityCodes ?? []);
+  React.useEffect(() => {
+    priorityCodesRef.current = priorityCodes ?? [];
+  }, [priorityCodes]);
 
   const initialPendingCount = React.useMemo(() => {
     if (!parcels || parcels.length === 0) return 0;
@@ -988,7 +993,7 @@ export function usePortfolioEnrichmentQueue(
       let previousRemaining = Number.POSITIVE_INFINITY;
       let stoppedWithFailure = false;
       const skippedCodes = new Set<string>();
-      const MAX_BATCHES = 50; // Dekking tot 600 percelen (> Pro-limiet 500)
+      const MAX_BATCHES = 75; // Dekking tot 600 percelen (> Pro-limiet 500) met veilige batchgrootte 8
 
       // Korte rustpauze (700ms) zodat de eerste server-side `after()` warmup
       // kleine selecties geruisloos afrondt zonder onnodige UI-flikkering
@@ -1010,11 +1015,14 @@ export function usePortfolioEnrichmentQueue(
         }
 
         try {
+          const visiblePriority = priorityCodesRef.current.slice(0, 200);
           const res = await fetch("/api/parcels/enrich-batch", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              limit: 12,
+              limit: 8,
+              priorityCodes:
+                visiblePriority.length > 0 ? visiblePriority : undefined,
               excludeCodes:
                 skippedCodes.size > 0 ? Array.from(skippedCodes) : undefined,
             }),

@@ -143,6 +143,9 @@ export function KaartExplorer() {
       } else if (key === "4") {
         e.preventDefault();
         setColorMetric("woz");
+      } else if (key === "5") {
+        e.preventDefault();
+        setColorMetric("energielabel");
       } else if (e.key === "Escape") {
         if (interactionMode === "box") {
           setInteractionMode("click");
@@ -165,7 +168,22 @@ export function KaartExplorer() {
   const bulkUnlockMutation = useBulkUnlockMutation();
   const followAreaMutation = useFollowAreaMutation();
   const unfollowAreaMutation = useUnfollowAreaMutation();
-  const enrichmentProgress = usePortfolioEnrichmentQueue(portfolioData?.parcels);
+  const viewportPriorityCodes = React.useMemo(() => {
+    const items = portfolioData?.parcels;
+    if (!items || items.length === 0 || !viewportBounds) return undefined;
+    const codes: string[] = [];
+    for (const p of items) {
+      if (isPointInViewportBounds(p.centroidLngLat, viewportBounds)) {
+        codes.push(p.kadastraleAanduiding);
+        if (codes.length >= 30) break;
+      }
+    }
+    return codes;
+  }, [portfolioData?.parcels, viewportBounds]);
+  const enrichmentProgress = usePortfolioEnrichmentQueue(
+    portfolioData?.parcels,
+    viewportPriorityCodes
+  );
 
   // Lokale aanvulling voor direct op de kaart ontgrendelde (niet-gevolgde) percelen
   const [ephemeralUnlocks, setEphemeralUnlocks] = React.useState<
@@ -626,11 +644,14 @@ export function KaartExplorer() {
     []
   );
 
+  const isNonTransactionMetric =
+    isWozMetric || colorMetric === "energielabel";
+
   const mapVisiblePortfolioByCode = React.useMemo(() => {
     if (!periodActive) return periodAdjustedPortfolioByCode;
-    // In WOZ-modus blijven gevolgde/gekochte percelen altijd zichtbaar en tonen zij
-    // hun bij de periode horende historische WOZ-waarde (zonder weggefilterd te worden op transactiedatum).
-    if (isWozMetric) return periodAdjustedPortfolioByCode;
+    // In WOZ- en Energielabel-modus blijven gevolgde/gekochte percelen altijd zichtbaar
+    // zonder weggefilterd te worden op transactiedatum.
+    if (isNonTransactionMetric) return periodAdjustedPortfolioByCode;
     const filtered: Record<string, PortfolioParcelItem> = {};
     for (const [code, item] of Object.entries(periodAdjustedPortfolioByCode)) {
       const effDate = getEffectiveTransactionDate(item);
@@ -639,14 +660,24 @@ export function KaartExplorer() {
       }
     }
     return filtered;
-  }, [periodAdjustedPortfolioByCode, periodActive, periodFilter, isWozMetric]);
+  }, [
+    periodAdjustedPortfolioByCode,
+    periodActive,
+    periodFilter,
+    isNonTransactionMetric,
+  ]);
 
   const followedIdArray = React.useMemo(() => {
-    if (!periodActive || isWozMetric) return Array.from(followedIds);
+    if (!periodActive || isNonTransactionMetric) return Array.from(followedIds);
     return Array.from(followedIds).filter((code) =>
       Boolean(mapVisiblePortfolioByCode[code])
     );
-  }, [followedIds, periodActive, isWozMetric, mapVisiblePortfolioByCode]);
+  }, [
+    followedIds,
+    periodActive,
+    isNonTransactionMetric,
+    mapVisiblePortfolioByCode,
+  ]);
 
   const unlockedPriceMap = React.useMemo(() => {
     const out: Record<string, number> = {};
@@ -687,6 +718,7 @@ export function KaartExplorer() {
         wozPeildatum?: string | null;
         perceelOppervlakteM2?: number | null;
         woonOppervlakteM2?: number | null;
+        energielabel?: string | null;
         hasUnreadMutation?: boolean;
         isFollowed?: boolean;
         isSelected?: boolean;
@@ -705,6 +737,7 @@ export function KaartExplorer() {
         wozPeildatum: item.wozPeildatum,
         perceelOppervlakteM2: item.perceelOppervlakteM2,
         woonOppervlakteM2: item.woonOppervlakteM2,
+        energielabel: item.energielabel,
         hasUnreadMutation: item.hasUnreadMutation,
         isFollowed: item.isFollowed,
         isSelected: selectedMap.has(item.kadastraleAanduiding),
@@ -715,7 +748,7 @@ export function KaartExplorer() {
       if (!byCode.has(sel.kadastraleAanduiding)) {
         if (
           periodActive &&
-          !isWozMetric &&
+          !isNonTransactionMetric &&
           !isDateInPeriod(sel.latestTransactiedatum ?? null, periodFilter)
         ) {
           continue;
@@ -731,6 +764,7 @@ export function KaartExplorer() {
           wozPeildatum: null,
           perceelOppervlakteM2: sel.oppervlakte ?? null,
           woonOppervlakteM2: sel.woonOppervlakteM2 ?? null,
+          energielabel: sel.energielabel ?? null,
           hasUnreadMutation: false,
           isFollowed: followedIds.has(sel.kadastraleAanduiding),
           isSelected: true,
@@ -745,7 +779,7 @@ export function KaartExplorer() {
     selectedMap,
     followedIds,
     periodActive,
-    isWozMetric,
+    isNonTransactionMetric,
     periodFilter,
   ]);
 

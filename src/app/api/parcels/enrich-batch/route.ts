@@ -8,13 +8,14 @@ export const maxDuration = 60;
 const EnrichBatchBodySchema = z.object({
   codes: z.array(z.string().trim().min(3).max(64)).max(500).optional(),
   excludeCodes: z.array(z.string().trim().min(3).max(64)).max(500).optional(),
+  priorityCodes: z.array(z.string().trim().min(3).max(64)).max(250).optional(),
   limit: z.number().int().min(1).max(20).optional(),
 });
 
 /**
  * POST /api/parcels/enrich-batch
- * Verrijkt één rustige, rate-limit-veilige batch (standaard 12 percelen) uit de portefeuille
- * van de huidige gebruiker met ontbrekende WOZ-waarden, BAG/EP-Online kenmerken en ping-status.
+ * Verrijkt één rustige, rate-limit-veilige batch (standaard 8 percelen, zichtbare viewport eerst)
+ * uit de portefeuille van de huidige gebruiker met ontbrekende WOZ-waarden, BAG/EP-Online kenmerken en ping-status.
  *
  * Wordt automatisch aangestuurd door `usePortfolioEnrichmentQueue` bij grotere selecties
  * (bijv. 100+ gevolgde percelen), zodat zowel Vercel serverless-timeouts als externe
@@ -35,7 +36,8 @@ export async function POST(request: NextRequest) {
     const result = await enrichPendingPortfolioBatch(userId, {
       codes: parsed.data.codes,
       excludeCodes: parsed.data.excludeCodes,
-      limit: parsed.data.limit ?? 12,
+      priorityCodes: parsed.data.priorityCodes,
+      limit: parsed.data.limit ?? 8,
       signal: request.signal,
     });
 

@@ -7,7 +7,8 @@ const ALTUM_BASE_URL =
   process.env.ALTUM_API_BASE_URL?.replace(/\/+$/, "") || "https://api.altum.ai";
 /** WOZ-waarden worden jaarlijks door gemeenten vastgesteld; 90 dagen Redis-cache voorkomt onnodige herhaalde calls */
 const ALTUM_WOZ_CACHE_TTL_SECONDS = 90 * 24 * 60 * 60;
-const ALTUM_WOZ_TIMEOUT_MS = 5500;
+/** Koude LV-WOZ aanvragen via Altum kunnen 4–8s duren; 9,5s voorkomt onnodige timeouts */
+const ALTUM_WOZ_TIMEOUT_MS = 9500;
 
 export interface AltumWozInput {
   kadastraleAanduiding: string;
@@ -28,8 +29,10 @@ export interface AltumWozResult {
   /** ISO-timestamp waarop de WOZ-waarden zijn opgehaald */
   fetchedAt: string | null;
   source: "altum_live" | "altum_cache" | "mock" | "unconfigured";
-  /** True wanneer Altum HTTP 429/503 teruggaf — niet als definitief leeg opslaan */
+  /** True wanneer Altum HTTP 429/503 teruggaf — pauzeert batch beleefd */
   rateLimited?: boolean;
+  /** True bij tijdelijke timeout/5xx — wordt opnieuw geprobeerd zonder andere percelen af te breken */
+  transientError?: boolean;
   /** Aanbevolen wachttijd in ms bij rate limit */
   retryAfterMs?: number;
 }
@@ -279,20 +282,21 @@ async function fetchLiveAltumWoz(
   const vboId = input.bagVerblijfsobjectId?.trim();
   const hasValidVboId = Boolean(vboId && /^\d{16}$/.test(vboId));
 
-  // Onbebouwd perceel / perceel zonder BAG-adres of verblijfsobject-ID -> geen onnodige API-call
+  // Perceel zonder BAG-adres of verblijfsobject-ID -> geen onnodige API-call én niet permanent als 'opgehaald' markeren
   if (!parsedAddr && !hasValidVboId) {
     return {
       kadastraleAanduiding: code,
       wozWaardeEuro: null,
       wozPeildatum: null,
       wozHistory: [],
-      fetchedAt: new Date().toISOString(),
+      fetchedAt: null,
       source: "altum_live",
+      transientError: true,
     };
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ALTUM_WOZ_TIMEOUT_MS + 3000);
+  const timer = setTimeout(() => controller.abort(), ALTUM_WOZ_TIMEOUT_MS + 3500);
   const onExternalAbort = () => controller.abort();
   if (signal) {
     if (signal.aborted) {
@@ -304,40 +308,71 @@ async function fetchLiveAltumWoz(
         wozHistory: [],
         fetchedAt: null,
         source: "altum_live",
-        rateLimited: true,
+        transientError: true,
       };
     }
     signal.addEventListener("abort", onExternalAbort, { once: true });
   }
 
+  const postWozBody = async (
+    bodyObj: Record<string, unknown>
+  ): Promise<{
+    payload: unknown | null;
+    rateLimited?: boolean;
+    retryAfterMs?: number;
+    serverError?: boolean;
+  }> => {
+    const attempt = await fetchWithPoliteRetry(
+      `${ALTUM_BASE_URL}/woz`,
+      {
+        method: "POST",
+        headers: {
+          "x-api-key": apiKey,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(bodyObj),
+        signal: controller.signal,
+        cache: "no-store",
+      },
+      controller.signal
+    );
+    if (attempt.rateLimited) {
+      return {
+        payload: null,
+        rateLimited: true,
+        retryAfterMs: attempt.retryAfterMs,
+      };
+    }
+    if (!attempt.res) {
+      return { payload: null, serverError: true };
+    }
+    if (attempt.res.status >= 500) {
+      return { payload: null, serverError: true };
+    }
+    if (!attempt.res.ok) {
+      return { payload: null };
+    }
+    const json = await attempt.res.json().catch(() => null);
+    const parsed = parseWozHistoryFromPayload(json);
+    return { payload: parsed.wozWaardeEuro != null ? json : null };
+  };
+
   try {
     let payload: unknown = null;
+    let sawServerError = false;
 
     // 1. Primaire route: POST /woz op postcode + huisnummer (+ toevoeging)
     if (parsedAddr) {
-      const attempt = await fetchWithPoliteRetry(
-        `${ALTUM_BASE_URL}/woz`,
-        {
-          method: "POST",
-          headers: {
-            "x-api-key": apiKey,
-            "Content-Type": "application/json",
-            Accept: "application/json",
-          },
-          body: JSON.stringify({
-            postcode: parsedAddr.postcode,
-            housenumber: String(parsedAddr.housenumber),
-            ...(parsedAddr.houseaddition
-              ? { addition: parsedAddr.houseaddition }
-              : {}),
-            cache: 1,
-          }),
-          signal: controller.signal,
-          cache: "no-store",
-        },
-        controller.signal
-      );
-      if (attempt.rateLimited) {
+      const r1 = await postWozBody({
+        postcode: parsedAddr.postcode,
+        housenumber: String(parsedAddr.housenumber),
+        ...(parsedAddr.houseaddition
+          ? { addition: parsedAddr.houseaddition }
+          : {}),
+        cache: 1,
+      });
+      if (r1.rateLimited) {
         return {
           kadastraleAanduiding: code,
           wozWaardeEuro: null,
@@ -346,11 +381,56 @@ async function fetchLiveAltumWoz(
           fetchedAt: null,
           source: "altum_live",
           rateLimited: true,
-          retryAfterMs: attempt.retryAfterMs,
+          retryAfterMs: r1.retryAfterMs,
         };
       }
-      if (attempt.res?.ok) {
-        payload = await attempt.res.json().catch(() => null);
+      if (r1.serverError) sawServerError = true;
+      payload = r1.payload;
+
+      // 1b. Als er een toevoeging/huisletter was en die geen match gaf: probeer `houseaddition` en daarna het hoofdnummer
+      if (!payload && parsedAddr.houseaddition) {
+        const r1b = await postWozBody({
+          postcode: parsedAddr.postcode,
+          housenumber: String(parsedAddr.housenumber),
+          houseaddition: parsedAddr.houseaddition,
+          cache: 1,
+        });
+        if (r1b.rateLimited) {
+          return {
+            kadastraleAanduiding: code,
+            wozWaardeEuro: null,
+            wozPeildatum: null,
+            wozHistory: [],
+            fetchedAt: null,
+            source: "altum_live",
+            rateLimited: true,
+            retryAfterMs: r1b.retryAfterMs,
+          };
+        }
+        if (r1b.serverError) sawServerError = true;
+        payload = r1b.payload;
+
+        if (!payload) {
+          const r1c = await postWozBody({
+            postcode: parsedAddr.postcode,
+            housenumber: String(parsedAddr.housenumber),
+            cache: 1,
+          });
+          if (r1c.rateLimited) {
+            return {
+              kadastraleAanduiding: code,
+              wozWaardeEuro: null,
+              wozPeildatum: null,
+              wozHistory: [],
+              fetchedAt: null,
+              source: "altum_live",
+              rateLimited: true,
+              retryAfterMs: r1c.retryAfterMs,
+            };
+          }
+          if (r1c.serverError) sawServerError = true;
+          payload = r1c.payload;
+        }
       }
     }
 
@@ -381,13 +461,29 @@ async function fetchLiveAltumWoz(
           retryAfterMs: attempt.retryAfterMs,
         };
       }
-      if (attempt.res?.ok) {
+      if (attempt.res && attempt.res.status >= 500) {
+        sawServerError = true;
+      } else if (attempt.res?.ok) {
         payload = await attempt.res.json().catch(() => null);
       }
     }
 
     const { wozWaardeEuro, wozPeildatum, wozHistory } =
       parseWozHistoryFromPayload(payload);
+
+    // Bij een tijdelijke 5xx serverfout zonder resultaat NIET permanent als leeg markeren
+    if (wozWaardeEuro == null && sawServerError) {
+      return {
+        kadastraleAanduiding: code,
+        wozWaardeEuro: null,
+        wozPeildatum: null,
+        wozHistory: [],
+        fetchedAt: null,
+        source: "altum_live",
+        transientError: true,
+      };
+    }
+
     return {
       kadastraleAanduiding: code,
       wozWaardeEuro,
@@ -397,6 +493,7 @@ async function fetchLiveAltumWoz(
       source: "altum_live",
     };
   } catch {
+    // Enkele timeout/netwerkfout: markeer als transientError zonder de hele batch stil te leggen
     return {
       kadastraleAanduiding: code,
       wozWaardeEuro: null,
@@ -404,8 +501,7 @@ async function fetchLiveAltumWoz(
       wozHistory: [],
       fetchedAt: null,
       source: "altum_live",
-      rateLimited: true,
-      retryAfterMs: 2500,
+      transientError: true,
     };
   } finally {
     clearTimeout(timer);
@@ -507,14 +603,14 @@ export const AltumWozService = {
     }
 
     const local = localWozCache.get(code);
-    if (local && (mode === "mock" || local.source !== "mock")) {
+    if (local && local.wozWaardeEuro != null && (mode === "mock" || local.source !== "mock")) {
       return local;
     }
 
     // v2 cache-sleutel bevat volledige historische `wozHistory` + `fetchedAt`
     const cacheKey = `cache:altum:woz:v2:${mode}:${code}`;
     const cached = await getCachedJson<AltumWozResult>(cacheKey);
-    if (cached && Array.isArray(cached.wozHistory)) {
+    if (cached && cached.wozWaardeEuro != null && Array.isArray(cached.wozHistory)) {
       const hit: AltumWozResult = {
         ...cached,
         fetchedAt: cached.fetchedAt ?? new Date().toISOString(),
@@ -529,11 +625,9 @@ export const AltumWozService = {
         ? await fetchLiveAltumWoz(input, signal)
         : generateMockWozResult(code);
 
-    if (!result.rateLimited) {
+    if (!result.rateLimited && !result.transientError && (result.wozWaardeEuro != null || mode === "mock")) {
       localWozCache.set(code, result);
-      if (result.wozWaardeEuro != null || mode === "mock") {
-        await setCachedJson(cacheKey, result, ALTUM_WOZ_CACHE_TTL_SECONDS);
-      }
+      await setCachedJson(cacheKey, result, ALTUM_WOZ_CACHE_TTL_SECONDS);
     }
     return result;
   },

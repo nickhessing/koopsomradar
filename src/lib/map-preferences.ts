@@ -230,7 +230,8 @@ export function loadSavedMapPreferences(): SavedMapPreferences {
       colorMetric:
         parsed.colorMetric === "per_m2_woon" ||
         parsed.colorMetric === "per_m2_perceel" ||
-        parsed.colorMetric === "woz"
+        parsed.colorMetric === "woz" ||
+        parsed.colorMetric === "energielabel"
           ? parsed.colorMetric
           : "koopsom",
     };

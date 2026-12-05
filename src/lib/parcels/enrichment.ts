@@ -138,10 +138,17 @@ export async function enrichParcelsDatabaseFirst(
         cached!.lastCheckedAt
       );
 
+    const hasAddressForWoz = Boolean(
+      (cached?.postcode && cached?.huisnummer) ||
+        (input.postcode && input.huisnummer) ||
+        cached?.bagVerblijfsobjectId ||
+        input.bagVerblijfsobjectId
+    );
     const hasFreshStatic =
       Boolean(cached) &&
       isFreshIso(cached!.enrichedAt, ENRICHMENT_FRESHNESS_MS) &&
-      Boolean(cached!.omschrijving);
+      Boolean(cached!.omschrijving) &&
+      (!includeWoz || hasAddressForWoz);
     const hasFreshPing =
       !includePing ||
       (Boolean(cached) &&
@@ -406,8 +413,12 @@ export async function enrichParcelsDatabaseFirst(
       wozPeildatum,
       wozHistory,
       wozFetchedAt:
-        woz && woz.source !== "unconfigured" && !woz.rateLimited
-          ? (woz.fetchedAt ?? nowIso)
+        woz &&
+        woz.source !== "unconfigured" &&
+        !woz.rateLimited &&
+        !woz.transientError &&
+        woz.fetchedAt != null
+          ? woz.fetchedAt
           : (cached?.wozFetchedAt ?? null),
       wozRateLimited: Boolean(woz?.rateLimited),
       wozRetryAfterMs: woz?.retryAfterMs,

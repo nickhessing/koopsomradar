@@ -80,7 +80,12 @@ export interface PortfolioRepository {
   getAllFollowedParcels(userId: string): Promise<PortfolioParcelItem[]>;
   getParcelsPendingEnrichment(
     userId: string,
-    options?: { codes?: string[]; excludeCodes?: string[]; limit?: number }
+    options?: {
+      codes?: string[];
+      excludeCodes?: string[];
+      priorityCodes?: string[];
+      limit?: number;
+    }
   ): Promise<{ items: PortfolioParcelItem[]; totalPendingCount: number }>;
   getUnlockedParcelsByCodes(
     userId: string,
@@ -1074,14 +1079,22 @@ class PrismaPostGisRepository implements PortfolioRepository {
 
   async getParcelsPendingEnrichment(
     userId: string,
-    options?: { codes?: string[]; excludeCodes?: string[]; limit?: number }
+    options?: {
+      codes?: string[];
+      excludeCodes?: string[];
+      priorityCodes?: string[];
+      limit?: number;
+    }
   ): Promise<{ items: PortfolioParcelItem[]; totalPendingCount: number }> {
     await this.ensureUserExists(userId);
-    const take = Math.max(1, Math.min(25, options?.limit ?? 12));
+    const take = Math.max(1, Math.min(25, options?.limit ?? 8));
     const filterCodes = (options?.codes ?? [])
       .map((c) => c.trim().toUpperCase())
       .filter(Boolean);
     const excludeCodes = (options?.excludeCodes ?? [])
+      .map((c) => c.trim().toUpperCase())
+      .filter(Boolean);
+    const priorityCodes = (options?.priorityCodes ?? [])
       .map((c) => c.trim().toUpperCase())
       .filter(Boolean);
     const hasFilter = filterCodes.length > 0;
@@ -1218,7 +1231,9 @@ class PrismaPostGisRepository implements PortfolioRepository {
                   )
                 )
               )
-            ORDER BY COALESCE(fp.created_at, unlocked.unlocked_at) DESC
+            ORDER BY
+              (UPPER(p.kadastrale_aanduiding) = ANY(${priorityCodes}::text[])) DESC,
+              COALESCE(fp.created_at, unlocked.unlocked_at) DESC
             LIMIT ${take}
           `
         : prisma.$queryRaw<RawPortfolioRow[]>`
@@ -1294,7 +1309,9 @@ class PrismaPostGisRepository implements PortfolioRepository {
                   )
                 )
               )
-            ORDER BY COALESCE(fp.created_at, unlocked.unlocked_at) DESC
+            ORDER BY
+              (UPPER(p.kadastrale_aanduiding) = ANY(${priorityCodes}::text[])) DESC,
+              COALESCE(fp.created_at, unlocked.unlocked_at) DESC
             LIMIT ${take}
           `,
     ]);
@@ -2656,10 +2673,15 @@ class InMemoryDemoRepository implements PortfolioRepository {
 
   async getParcelsPendingEnrichment(
     userId: string,
-    options?: { codes?: string[]; excludeCodes?: string[]; limit?: number }
+    options?: {
+      codes?: string[];
+      excludeCodes?: string[];
+      priorityCodes?: string[];
+      limit?: number;
+    }
   ): Promise<{ items: PortfolioParcelItem[]; totalPendingCount: number }> {
     const all = await this.getAllFollowedParcels(userId);
-    const take = Math.max(1, Math.min(25, options?.limit ?? 12));
+    const take = Math.max(1, Math.min(25, options?.limit ?? 8));
     const filterSet =
       options?.codes && options.codes.length > 0
         ? new Set(options.codes.map((c) => c.trim().toUpperCase()).filter(Boolean))
@@ -2668,6 +2690,12 @@ class InMemoryDemoRepository implements PortfolioRepository {
       options?.excludeCodes && options.excludeCodes.length > 0
         ? new Set(
             options.excludeCodes.map((c) => c.trim().toUpperCase()).filter(Boolean)
+          )
+        : null;
+    const prioritySet =
+      options?.priorityCodes && options.priorityCodes.length > 0
+        ? new Set(
+            options.priorityCodes.map((c) => c.trim().toUpperCase()).filter(Boolean)
           )
         : null;
 
@@ -2686,6 +2714,14 @@ class InMemoryDemoRepository implements PortfolioRepository {
           (!item.wozHistory || item.wozHistory.length === 0))
       );
     });
+
+    if (prioritySet && prioritySet.size > 0) {
+      pending.sort((a, b) => {
+        const aPrio = prioritySet.has(a.kadastraleAanduiding.toUpperCase()) ? 1 : 0;
+        const bPrio = prioritySet.has(b.kadastraleAanduiding.toUpperCase()) ? 1 : 0;
+        return bPrio - aPrio;
+      });
+    }
 
     return {
       items: pending.slice(0, take),
@@ -3180,17 +3216,19 @@ export async function enrichPendingPortfolioBatch(
   options?: {
     codes?: string[];
     excludeCodes?: string[];
+    priorityCodes?: string[];
     limit?: number;
     signal?: AbortSignal;
   }
 ): Promise<EnrichPendingBatchResult> {
   const repo = await getPortfolioRepository();
-  const batchLimit = Math.max(1, Math.min(20, options?.limit ?? 12));
+  const batchLimit = Math.max(1, Math.min(20, options?.limit ?? 8));
   const { items, totalPendingCount } = await repo.getParcelsPendingEnrichment(
     userId,
     {
       codes: options?.codes,
       excludeCodes: options?.excludeCodes,
+      priorityCodes: options?.priorityCodes,
       limit: batchLimit,
     }
   );

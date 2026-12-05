@@ -12,6 +12,14 @@ import {
   type PreparedPolygon,
 } from "./parcel-selectability";
 import type { SelectedParcel } from "./types";
+import {
+  ENERGY_LABEL_COLOR_STOPS,
+  ENERGY_LABEL_COLORS,
+  ENERGY_LABEL_LEGEND_GRADIENT,
+  ENERGY_LABEL_ORDER,
+  energyLabelToScore,
+  scoreToEnergyLabel,
+} from "./energy-label-scale";
 
 export type BasemapMode = "brt" | "luchtfoto";
 export type InteractionMode = "click" | "box";
@@ -110,11 +118,21 @@ export const PRICE_RAMP_COLORS = [
 export const PRICE_LEGEND_GRADIENT =
   "linear-gradient(90deg, #d9f99d 0%, #86efac 25%, #22c55e 50%, #15803d 75%, #064e3b 100%)";
 
+export {
+  ENERGY_LABEL_COLOR_STOPS,
+  ENERGY_LABEL_COLORS,
+  ENERGY_LABEL_LEGEND_GRADIENT,
+  ENERGY_LABEL_ORDER,
+  energyLabelToScore,
+  scoreToEnergyLabel,
+};
+
 export type PriceColorMetric =
   | "koopsom"
   | "per_m2_woon"
   | "per_m2_perceel"
-  | "woz";
+  | "woz"
+  | "energielabel";
 
 export const PRICE_COLOR_METRIC_META: Record<
   PriceColorMetric,
@@ -140,6 +158,11 @@ export const PRICE_COLOR_METRIC_META: Record<
     shortLabel: "WOZ",
     description: "Officiële gemeentelijke WOZ-waarde",
   },
+  energielabel: {
+    label: "Energielabel",
+    shortLabel: "Label",
+    description: "Officieel RVO-energielabel (G t/m A++++)",
+  },
 };
 
 export interface PriceColorStop {
@@ -149,13 +172,7 @@ export interface PriceColorStop {
 
 export interface DynamicPriceScale {
   metric: PriceColorMetric;
-  stops: [
-    PriceColorStop,
-    PriceColorStop,
-    PriceColorStop,
-    PriceColorStop,
-    PriceColorStop,
-  ];
+  stops: PriceColorStop[];
   minEuro: number;
   maxEuro: number;
   minLabel: string;
@@ -188,6 +205,9 @@ export function formatCompactMetricValue(
   value: number,
   metric: PriceColorMetric
 ): string {
+  if (metric === "energielabel") {
+    return scoreToEnergyLabel(value);
+  }
   if (metric === "koopsom" || metric === "woz") {
     return formatCompactEuro(value);
   }
@@ -200,9 +220,14 @@ export function computeMetricValueEuro(
     wozWaardeEuro?: number | null;
     perceelOppervlakteM2?: number | null;
     woonOppervlakteM2?: number | null;
+    energielabel?: string | null;
   },
   metric: PriceColorMetric
 ): number | null {
+  if (metric === "energielabel") {
+    return energyLabelToScore(params.energielabel);
+  }
+
   if (metric === "woz") {
     const woz = params.wozWaardeEuro;
     if (woz == null || !Number.isFinite(woz) || woz <= 0) return null;
@@ -226,7 +251,7 @@ export function computeMetricValueEuro(
   return Math.round(euros / area);
 }
 
-function buildFiveStops(minVal: number, maxVal: number): DynamicPriceScale["stops"] {
+function buildFiveStops(minVal: number, maxVal: number): PriceColorStop[] {
   const safeMin = Math.max(1, Math.round(minVal));
   const safeMax = Math.max(safeMin + 4, Math.round(maxVal));
   const span = safeMax - safeMin;
@@ -240,6 +265,24 @@ function buildFiveStops(minVal: number, maxVal: number): DynamicPriceScale["stop
 }
 
 function buildDefaultScale(metric: PriceColorMetric): DynamicPriceScale {
+  if (metric === "energielabel") {
+    return {
+      metric,
+      stops: ENERGY_LABEL_COLOR_STOPS,
+      minEuro: 1,
+      maxEuro: ENERGY_LABEL_ORDER.length,
+      minLabel: "G",
+      midLabel: "C",
+      maxLabel: "A++++",
+      medianValue: null,
+      medianLabel: null,
+      averageValue: null,
+      averageLabel: null,
+      sampleCount: 0,
+      scope: "default",
+    };
+  }
+
   const [minEuro, maxEuro] =
     metric === "per_m2_woon"
       ? [2_500, 7_500]
@@ -294,12 +337,11 @@ function computeMedianAndAverage(
 
 /**
  * Berekent een dynamische, uitschieter-bestendige kleurschaal op basis van de
- * koopsommen, €/m² binnenruimte, €/m² perceel of WOZ-waarden die zichtbaar zijn
- * binnen de huidige kaart-viewport.
+ * koopsommen, €/m² binnenruimte, €/m² perceel, WOZ-waarden of officiële energielabels
+ * die zichtbaar zijn binnen de huidige kaart-viewport.
  *
- * Voorbeeld:
- * - Koopsom / WOZ: huizen tussen € 405k en € 495k -> € 400k — € 500k over alle 5 kleurstops
- * - Per m² binnen: huizen tussen € 4.100/m² en € 5.200/m² -> € 4.000/m² — € 5.250/m²
+ * Voor energielabels wordt altijd de vaste officiële RVO-kleurschaal (G rood t/m A++++ diepgroen)
+ * aangehouden zodat een A-label altijd groen en een G-label altijd rood blijft.
  */
 export function computeDynamicPriceScale(
   viewportValues: number[],
@@ -321,6 +363,18 @@ export function computeDynamicPriceScale(
       : cleanFallback.length > 0
         ? "portfolio"
         : "default";
+
+  if (metric === "energielabel") {
+    const base = buildDefaultScale("energielabel");
+    if (active.length === 0) return base;
+    const summary = computeMedianAndAverage(active, "energielabel");
+    return {
+      ...base,
+      ...summary,
+      sampleCount: active.length,
+      scope,
+    };
+  }
 
   if (active.length === 0) {
     return buildDefaultScale(metric);
@@ -435,6 +489,8 @@ export interface OverviewParcelPoint {
   perceelOppervlakteM2?: number | null;
   /** Binnenruimte / woonoppervlakte in m² (BAG verblijfsobject) */
   woonOppervlakteM2?: number | null;
+  /** Officieel RVO EP-Online energielabel (bijv. "A++", "C", "G") */
+  energielabel?: string | null;
   hasUnreadMutation?: boolean;
   isFollowed?: boolean;
   isSelected?: boolean;
@@ -654,10 +710,25 @@ export function buildSelectedOutlineColorExpression(
   const cases: unknown[] = ["case"];
 
   if (unlockedCodes.length > 0) {
-    cases.push(
-      ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", unlockedCodes]],
-      isAerial ? "#4ade80" : "#15803d"
-    );
+    const isEnergyLabelScale =
+      state.priceStops != null &&
+      state.priceStops.length === ENERGY_LABEL_COLOR_STOPS.length &&
+      state.priceStops[0]?.color === ENERGY_LABEL_COLOR_STOPS[0].color;
+    const priceMatch = isEnergyLabelScale
+      ? buildUnlockedPriceMatchExpression(state.unlockedPriceMap ?? {})
+      : null;
+
+    if (priceMatch && state.priceStops) {
+      cases.push(
+        [">=", priceMatch, 0],
+        buildPriceInterpolateExpression(priceMatch, state.priceStops)
+      );
+    } else {
+      cases.push(
+        ["in", KADASTRALE_AANDUIDING_EXPR, ["literal", unlockedCodes]],
+        isAerial ? "#4ade80" : "#15803d"
+      );
+    }
   }
 
   if (cases.length === 1) {
@@ -1120,7 +1191,24 @@ export function syncParcelSelectionLayers(
 export function buildClusterCircleColorExpression(
   stops: PriceColorStop[] = DEFAULT_PRICE_SCALE.stops
 ): ExpressionSpecification {
-  const s = stops.length >= 5 ? stops : DEFAULT_PRICE_SCALE.stops;
+  const s = stops.length >= 2 ? stops : DEFAULT_PRICE_SCALE.stops;
+  const isEnergyLabelScale =
+    s.length === ENERGY_LABEL_COLOR_STOPS.length &&
+    s[0]?.color === ENERGY_LABEL_COLOR_STOPS[0].color;
+
+  if (isEnergyLabelScale) {
+    return [
+      "case",
+      [">", ["get", "has_mutation"], 0],
+      "#d97706",
+      [">", ["get", "unlocked_count"], 0],
+      buildPriceInterpolateExpression(["get", "max_price_euro"], s),
+      "#2563eb",
+    ] as ExpressionSpecification;
+  }
+
+  const mid = s[Math.floor(s.length / 2)];
+  const last = s[s.length - 1];
   return [
     "case",
     [">", ["get", "has_mutation"], 0],
@@ -1132,9 +1220,9 @@ export function buildClusterCircleColorExpression(
       ["get", "max_price_euro"],
       s[0].euro,
       "#22c55e",
-      s[2].euro,
+      mid.euro,
       "#15803d",
-      s[4].euro,
+      last.euro,
       "#064e3b",
     ],
     "#2563eb",
@@ -1161,6 +1249,7 @@ export function buildOverviewGeoJson(
           wozWaardeEuro: p.wozWaardeEuro,
           perceelOppervlakteM2: p.perceelOppervlakteM2,
           woonOppervlakteM2: p.woonOppervlakteM2,
+          energielabel: p.energielabel,
         },
         metric
       );
@@ -1189,6 +1278,7 @@ export function buildOverviewGeoJson(
           koopsomCents: p.unlockedKoopsomCents ?? 0,
           wozWaardeEuro: p.wozWaardeEuro ?? 0,
           wozPeildatum: p.wozPeildatum ?? "",
+          energielabel: p.energielabel ?? "",
           perceelOppervlakteM2: p.perceelOppervlakteM2 ?? 0,
           woonOppervlakteM2: p.woonOppervlakteM2 ?? 0,
           transactiedatum: p.unlockedTransactiedatum ?? "",

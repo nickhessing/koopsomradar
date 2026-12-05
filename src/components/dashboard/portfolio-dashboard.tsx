@@ -214,6 +214,9 @@ export function PortfolioDashboard() {
       } else if (key === "4") {
         e.preventDefault();
         setColorMetric("woz");
+      } else if (key === "5") {
+        e.preventDefault();
+        setColorMetric("energielabel");
       } else if (e.key === "Escape" && activeAreaCode) {
         setActiveAreaCode(null);
       }
@@ -238,7 +241,22 @@ export function PortfolioDashboard() {
     [portfolioData?.parcels]
   );
 
-  const enrichmentProgress = usePortfolioEnrichmentQueue(allParcels);
+  const viewportPriorityCodes = React.useMemo(() => {
+    if (allParcels.length === 0 || !viewportBounds) return undefined;
+    const codes: string[] = [];
+    for (const p of allParcels) {
+      if (isPointInViewportBounds(p.centroidLngLat, viewportBounds)) {
+        codes.push(p.kadastraleAanduiding);
+        if (codes.length >= 30) break;
+      }
+    }
+    return codes;
+  }, [allParcels, viewportBounds]);
+
+  const enrichmentProgress = usePortfolioEnrichmentQueue(
+    allParcels,
+    viewportPriorityCodes
+  );
 
   const followedAreas = React.useMemo(
     () => followedAreasData?.areas ?? [],
@@ -382,12 +400,20 @@ export function PortfolioDashboard() {
     periodFilter,
   ]);
 
+  const isNonTransactionMetric =
+    isWozMetric || colorMetric === "energielabel";
+
   const mapParcels = React.useMemo(() => {
-    if (!periodActive || isWozMetric) return periodAdjustedParcels;
+    if (!periodActive || isNonTransactionMetric) return periodAdjustedParcels;
     return periodAdjustedParcels.filter((p) =>
       isDateInPeriod(getEffectiveTransactionDate(p), periodFilter)
     );
-  }, [periodAdjustedParcels, periodActive, isWozMetric, periodFilter]);
+  }, [
+    periodAdjustedParcels,
+    periodActive,
+    isNonTransactionMetric,
+    periodFilter,
+  ]);
 
   const followedIds = React.useMemo(
     () => mapParcels.map((p) => p.kadastraleAanduiding),
@@ -435,6 +461,7 @@ export function PortfolioDashboard() {
         wozPeildatum: p.wozPeildatum,
         perceelOppervlakteM2: p.perceelOppervlakteM2,
         woonOppervlakteM2: p.woonOppervlakteM2,
+        energielabel: p.energielabel,
         hasUnreadMutation: p.hasUnreadMutation,
         isFollowed: p.isFollowed,
         isSelected: focusedCode === p.kadastraleAanduiding,
@@ -460,7 +487,7 @@ export function PortfolioDashboard() {
     return periodAdjustedParcels.filter((p) => {
       if (
         periodActive &&
-        !isWozMetric &&
+        !isNonTransactionMetric &&
         !isDateInPeriod(getEffectiveTransactionDate(p), periodFilter)
       ) {
         return false;
@@ -480,7 +507,7 @@ export function PortfolioDashboard() {
     filterTab,
     searchQuery,
     periodActive,
-    isWozMetric,
+    isNonTransactionMetric,
     periodFilter,
   ]);
 

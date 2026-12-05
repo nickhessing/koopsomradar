@@ -23,6 +23,7 @@ import {
   BRK_LAYER_IDS,
   BRK_SOURCE_ID,
   DEFAULT_MAP_VIEW,
+  ENERGY_LABEL_LEGEND_GRADIENT,
   MIN_PARCEL_INTERACTION_ZOOM,
   OVERVIEW_LAYER_IDS,
   OVERVIEW_SOURCE_ID,
@@ -162,6 +163,7 @@ const COLOR_METRIC_ORDER: PriceColorMetric[] = [
   "per_m2_woon",
   "per_m2_perceel",
   "woz",
+  "energielabel",
 ];
 
 function extractViewportBBox3857(map: MapLibreMap): ViewportBBox3857 {
@@ -229,7 +231,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       [number, number, number, number] | null
     >(null);
 
-    // Bereken voor elk perceel de actieve waarde (koopsom, €/m² binnen, €/m² perceel of WOZ)
+    // Bereken voor elk perceel de actieve waarde (koopsom, €/m² binnen, €/m² perceel, WOZ of energielabel)
     const activeMetricPriceMap = React.useMemo(() => {
       if (activeColorMetric === "koopsom") {
         return unlockedPriceMap;
@@ -246,6 +248,9 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
             wozWaardeEuro: pt.wozWaardeEuro,
             perceelOppervlakteM2: pt.perceelOppervlakteM2,
             woonOppervlakteM2: pt.woonOppervlakteM2,
+            energielabel:
+              pt.energielabel ??
+              portfolioLookup[pt.kadastraleAanduiding]?.energielabel,
           },
           activeColorMetric
         );
@@ -262,6 +267,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
             wozWaardeEuro: entry.wozWaardeEuro,
             perceelOppervlakteM2: entry.perceelOppervlakteM2,
             woonOppervlakteM2: entry.woonOppervlakteM2,
+            energielabel: entry.energielabel,
           },
           activeColorMetric
         );
@@ -274,7 +280,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
     }, [activeColorMetric, unlockedPriceMap, overviewPoints, portfolioLookup]);
 
     // Dynamische kleurschaal berekend uit zichtbare waarden in de huidige kaart-viewport
-    // (met vaste meerjarige referentie tijdens WOZ-afspelen zodat waardestijging direct zichtbaar kleurt)
+    // (met vaste meerjarige referentie tijdens WOZ-afspelen en vaste officiële RVO-kleuren voor energielabels)
     const dynamicPriceScale = React.useMemo(() => {
       const visibleValues: number[] = [];
       const allPortfolioValues: number[] = [];
@@ -288,6 +294,9 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               wozWaardeEuro: pt.wozWaardeEuro,
               perceelOppervlakteM2: pt.perceelOppervlakteM2,
               woonOppervlakteM2: pt.woonOppervlakteM2,
+              energielabel:
+                pt.energielabel ??
+                portfolioLookup[pt.kadastraleAanduiding]?.energielabel,
             },
             activeColorMetric
           );
@@ -340,6 +349,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
       return liveScale;
     }, [
       overviewPoints,
+      portfolioLookup,
       viewportLngLatBounds,
       activeMetricPriceMap,
       mutationParcels,
@@ -1108,7 +1118,9 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
               woonOppervlakteM2:
                 portfolioEntry?.woonOppervlakteM2 ??
                 (propWoonM2 > 0 ? propWoonM2 : null),
-              energielabel: portfolioEntry?.energielabel ?? null,
+              energielabel:
+                portfolioEntry?.energielabel ??
+                (String(props.energielabel ?? "") || null),
               energielabelGeldigTot:
                 portfolioEntry?.energielabelGeldigTot ?? null,
               bouwjaar: portfolioEntry?.bouwjaar ?? null,
@@ -1880,21 +1892,33 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
             <div
               id="map-price-legend"
               title={
-                dynamicPriceScale.scope === "viewport"
-                  ? `Dynamische kleurschaal (${PRICE_COLOR_METRIC_META[activeColorMetric].description}) o.b.v. ${dynamicPriceScale.sampleCount} ${
-                      dynamicPriceScale.sampleCount === 1
-                        ? "zichtbaar perceel"
-                        : "zichtbare percelen"
-                    } in beeld${
-                      dynamicPriceScale.averageLabel
-                        ? ` · Gemiddelde: ${dynamicPriceScale.averageLabel}`
-                        : ""
-                    }`
-                  : `Kleurschaal: ${PRICE_COLOR_METRIC_META[activeColorMetric].description}`
+                activeColorMetric === "energielabel"
+                  ? dynamicPriceScale.scope === "viewport"
+                    ? `Officiële RVO-labelkleuren (G t/m A++++) · ${dynamicPriceScale.sampleCount} ${
+                        dynamicPriceScale.sampleCount === 1
+                          ? "gelabeld perceel"
+                          : "gelabelde percelen"
+                      } in beeld${
+                        dynamicPriceScale.medianLabel
+                          ? ` · Mediaan: ${dynamicPriceScale.medianLabel}`
+                          : ""
+                      }`
+                    : "Officiële RVO-energielabelkleuren (G rood t/m A++++ donkergroen)"
+                  : dynamicPriceScale.scope === "viewport"
+                    ? `Dynamische kleurschaal (${PRICE_COLOR_METRIC_META[activeColorMetric].description}) o.b.v. ${dynamicPriceScale.sampleCount} ${
+                        dynamicPriceScale.sampleCount === 1
+                          ? "zichtbaar perceel"
+                          : "zichtbare percelen"
+                      } in beeld${
+                        dynamicPriceScale.averageLabel
+                          ? ` · Gemiddelde: ${dynamicPriceScale.averageLabel}`
+                          : ""
+                      }`
+                    : `Kleurschaal: ${PRICE_COLOR_METRIC_META[activeColorMetric].description}`
               }
               className="pointer-events-auto inline-flex flex-col items-start gap-1.5 rounded-xl border border-slate-200/80 bg-white/95 px-2.5 py-1.5 text-[11px] text-slate-600 shadow-[0_2px_12px_rgba(15,23,42,0.06)] backdrop-blur-md"
             >
-              {/* Rij 1: 4-weg kleurschaal-kiezer (Koopsom / €/m² binnen / €/m² perceel / WOZ) + live mediaan */}
+              {/* Rij 1: 5-weg kleurschaal-kiezer (Koopsom / €/m² binnen / €/m² perceel / WOZ / Label) + live mediaan */}
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                 <div
                   role="radiogroup"
@@ -1942,7 +1966,7 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
                   )}
               </div>
 
-              {/* Rij 2: Status + dynamische 5-staps gradient */}
+              {/* Rij 2: Status + kleurschaal-gradient (dynamisch of officiële RVO-labelkleuren) */}
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                 <span className="flex items-center gap-1.5">
                   <span className="h-2.5 w-2.5 rounded-full bg-violet-600 ring-2 ring-violet-200" />
@@ -1957,12 +1981,29 @@ export const CadastralMap = React.forwardRef<CadastralMapHandle, CadastralMapPro
                   Mutatie
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+                  <span
+                    className={cn(
+                      "font-mono text-[10px] tabular-nums",
+                      activeColorMetric === "energielabel"
+                        ? "font-semibold text-red-600"
+                        : "text-slate-500"
+                    )}
+                  >
                     {dynamicPriceScale.minLabel}
                   </span>
                   <span
-                    className="h-2 w-14 rounded-full ring-1 ring-slate-900/10 sm:w-16"
-                    style={{ background: PRICE_LEGEND_GRADIENT }}
+                    className={cn(
+                      "h-2 rounded-full ring-1 ring-slate-900/10",
+                      activeColorMetric === "energielabel"
+                        ? "w-16 sm:w-20"
+                        : "w-14 sm:w-16"
+                    )}
+                    style={{
+                      background:
+                        activeColorMetric === "energielabel"
+                          ? ENERGY_LABEL_LEGEND_GRADIENT
+                          : PRICE_LEGEND_GRADIENT,
+                    }}
                   />
                   <span className="font-mono text-[10px] font-semibold text-emerald-900 tabular-nums">
                     {dynamicPriceScale.maxLabel}

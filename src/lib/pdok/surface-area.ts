@@ -44,6 +44,9 @@ interface BagObjectDetails {
   bouwjaar: number | null;
   gebruiksdoel: string | null;
   pandstatus: string | null;
+  postcode?: string | null;
+  huisnummer?: string | null;
+  bagAdres?: string | null;
 }
 
 interface RawBagFeatureProps {
@@ -53,8 +56,12 @@ interface RawBagFeatureProps {
   gebruiksdoel?: string;
   pandstatus?: string;
   status?: string;
+  openbare_ruimte?: string;
+  huisnummer?: number | string;
   huisletter?: string;
   toevoeging?: string;
+  postcode?: string;
+  woonplaats?: string;
 }
 
 // Proces-lokale L1 cache voor 0ms lookups binnen dezelfde Node-instance
@@ -87,12 +94,31 @@ function normalizeText(val: unknown): string | null {
 }
 
 function extractBagDetailsFromProps(props?: RawBagFeatureProps): BagObjectDetails {
+  const rawPc = normalizeText(props?.postcode)?.replace(/\s+/g, "").toUpperCase() ?? null;
+  const postcode = rawPc && /^[1-9]\d{3}[A-Z]{2}$/.test(rawPc) ? rawPc : null;
+  const nr =
+    props?.huisnummer != null && String(props.huisnummer).trim().length > 0
+      ? String(props.huisnummer).trim()
+      : null;
+  const letter = normalizeText(props?.huisletter)?.toUpperCase() ?? "";
+  const toev = normalizeText(props?.toevoeging)?.toUpperCase() ?? "";
+  const huisnummer = nr ? `${nr}${letter}${toev ? `-${toev}` : ""}` : null;
+  const street = normalizeText(props?.openbare_ruimte);
+  const city = normalizeText(props?.woonplaats);
+  const bagAdres =
+    street && huisnummer
+      ? `${street} ${huisnummer}${postcode || city ? `, ${[postcode, city].filter(Boolean).join(" ")}` : ""}`
+      : null;
+
   return {
     identificatie: normalizeText(props?.identificatie),
     oppervlakte: normalizePositiveInt(props?.oppervlakte),
     bouwjaar: normalizeBouwjaar(props?.bouwjaar),
     gebruiksdoel: normalizeText(props?.gebruiksdoel),
     pandstatus: normalizeText(props?.pandstatus ?? props?.status),
+    postcode,
+    huisnummer,
+    bagAdres,
   };
 }
 
@@ -437,6 +463,58 @@ async function fetchLinkedBagAddressesForParcel(
 /**
  * Ruimtelijke fallback: zoekt dichtstbijzijnde BAG verblijfsobject rond de perceel-centroid.
  */
+async function fetchReverseGeocodeAddressByCentroid(
+  lngLat: [number, number],
+  signal?: AbortSignal
+): Promise<{
+  bagAdres: string | null;
+  postcode: string | null;
+  huisnummer: string | null;
+  bagVerblijfsobjectId: string | null;
+} | null> {
+  const [lng, lat] = lngLat;
+  if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
+
+  const params = new URLSearchParams({
+    lat: String(lat),
+    lon: String(lng),
+    type: "adres",
+    distance: "28",
+    rows: "1",
+    fl: "weergavenaam,postcode,huis_nlt,huisnummer,adresseerbaarobject_id",
+  });
+
+  const data = await fetchJsonWithTimeout<{
+    response?: {
+      docs?: Array<{
+        weergavenaam?: string;
+        postcode?: string;
+        huis_nlt?: string;
+        huisnummer?: number;
+        adresseerbaarobject_id?: string;
+      }>;
+    };
+  }>(
+    `https://api.pdok.nl/bzk/locatieserver/revgeo?${params.toString()}`,
+    signal
+  );
+
+  const doc = data?.response?.docs?.[0];
+  if (!doc) return null;
+  const rawPc = doc.postcode?.replace(/\s+/g, "").toUpperCase() ?? null;
+  const postcode = rawPc && /^[1-9]\d{3}[A-Z]{2}$/.test(rawPc) ? rawPc : null;
+  const huisnummer =
+    doc.huis_nlt?.trim() ||
+    (doc.huisnummer != null ? String(doc.huisnummer) : null);
+
+  return {
+    bagAdres: doc.weergavenaam ?? null,
+    postcode,
+    huisnummer,
+    bagVerblijfsobjectId: doc.adresseerbaarobject_id?.trim() ?? null,
+  };
+}
+
 async function fetchBagDetailsByCentroid(
   lngLat: [number, number],
   signal?: AbortSignal
@@ -444,7 +522,7 @@ async function fetchBagDetailsByCentroid(
   const [lng, lat] = lngLat;
   if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
 
-  const delta = 0.0002; // ~18 meter rond centroid
+  const delta = 0.00028; // ~25 meter rond centroid
   const bbox = `${lat - delta},${lng - delta},${lat + delta},${lng + delta},urn:ogc:def:crs:EPSG::4326`;
   const params = new URLSearchParams({
     service: "WFS",
@@ -453,7 +531,7 @@ async function fetchBagDetailsByCentroid(
     typeNames: "bag:verblijfsobject",
     outputFormat: "application/json",
     srsName: "EPSG:4326",
-    count: "8",
+    count: "12",
     bbox,
   });
 
@@ -468,7 +546,7 @@ async function fetchBagDetailsByCentroid(
   if (features.length === 0) return null;
 
   let best: BagObjectDetails | null = null;
-  let bestDist = Infinity;
+  let bestScore = Infinity;
 
   for (const f of features) {
     const details = extractBagDetailsFromProps(f.properties);
@@ -477,8 +555,12 @@ async function fetchBagDetailsByCentroid(
       const dx = coords[0] - lng;
       const dy = coords[1] - lat;
       const d2 = dx * dx + dy * dy;
-      if (d2 < bestDist) {
-        bestDist = d2;
+      // Lichte voorkeur voor woonfunctie met geldig adres wanneer meerdere VBO's even dichtbij liggen
+      const isResidential = details.gebruiksdoel?.toLowerCase().includes("woon");
+      const hasAddress = Boolean(details.postcode && details.huisnummer);
+      const score = d2 * (isResidential ? 0.7 : 1) * (hasAddress ? 0.85 : 1);
+      if (score < bestScore) {
+        bestScore = score;
         best = details;
       }
     } else if (best == null) {
@@ -491,7 +573,7 @@ async function fetchBagDetailsByCentroid(
 
 /**
  * Verrijkt één perceel met officiële perceel-m² (Kadaster BRK) én binnenruimte-m²,
- * bouwjaar, gebruiksdoel, pandstatus en verblijfsobject-ID (BAG WFS).
+ * bouwjaar, gebruiksdoel, pandstatus, adres en verblijfsobject-ID (BAG WFS).
  * Gebruikt L1 (in-memory) + L2 (Redis) cache zodat herhaalde opvragingen 0ms kosten.
  */
 export async function enrichParcelSurfaceAreas(
@@ -514,10 +596,10 @@ export async function enrichParcelSurfaceAreas(
     };
   }
 
-  // L1 & L2 cache-check (v2 bevat ook bouwjaar, gebruiksdoel & VBO-ID)
-  const cacheKey = `cache:pdok:surface:v2:${code}`;
+  // L1 & L2 cache-check (v3 bevat altijd postcode, huisnummer & bagAdres uit BAG WFS/revgeo)
+  const cacheKey = `cache:pdok:surface:v3:${code}`;
   const l1Hit = localSurfaceCache.get(code);
-  if (l1Hit) {
+  if (l1Hit && (l1Hit.postcode || !input.requireBagMetadata)) {
     return {
       ...l1Hit,
       perceelOppervlakteM2: existingPerceel ?? l1Hit.perceelOppervlakteM2,
@@ -531,7 +613,7 @@ export async function enrichParcelSurfaceAreas(
   }
 
   const l2Hit = await getCachedJson<ParcelSurfaceAreaResult>(cacheKey);
-  if (l2Hit) {
+  if (l2Hit && (l2Hit.postcode || !input.requireBagMetadata)) {
     localSurfaceCache.set(code, l2Hit);
     return {
       ...l2Hit,
@@ -550,6 +632,7 @@ export async function enrichParcelSurfaceAreas(
   let resolvedPostcode = input.postcode ?? extracted.postcode;
   let resolvedHuisnummer = input.huisnummer ?? extracted.huisnummer;
   let resolvedBagAdres = input.bagAdres ?? null;
+  let resolvedVboId = input.adresseerbaarobjectId ?? null;
 
   const perceelPromise =
     existingPerceel != null
@@ -557,23 +640,28 @@ export async function enrichParcelSurfaceAreas(
       : fetchBrkPerceelOppervlakteM2(code, signal);
 
   const bagDetailsPromise = (async (): Promise<BagObjectDetails | null> => {
-    if (!input.requireBagMetadata && existingWoon != null) {
+    if (
+      !input.requireBagMetadata &&
+      existingWoon != null &&
+      resolvedPostcode &&
+      resolvedHuisnummer
+    ) {
       return {
-        identificatie: input.adresseerbaarobjectId ?? null,
+        identificatie: resolvedVboId,
         oppervlakte: existingWoon,
         bouwjaar: null,
         gebruiksdoel: null,
         pandstatus: null,
+        postcode: resolvedPostcode,
+        huisnummer: resolvedHuisnummer,
+        bagAdres: resolvedBagAdres,
       };
     }
 
     // A. Direct op BAG verblijfsobject-ID indien al bekend
-    if (input.adresseerbaarobjectId) {
-      const map = await fetchBagDetailsByIds(
-        [input.adresseerbaarobjectId],
-        signal
-      );
-      const hit = map.get(input.adresseerbaarobjectId.trim());
+    if (resolvedVboId) {
+      const map = await fetchBagDetailsByIds([resolvedVboId], signal);
+      const hit = map.get(resolvedVboId.trim());
       if (hit) return hit;
     }
 
@@ -613,9 +701,37 @@ export async function enrichParcelSurfaceAreas(
       }
     }
 
-    // D. Ruimtelijke fallback rond centroid
+    // D. Ruimtelijke fallback rond centroid via BAG WFS (incl. postcode + huisnummer!)
     if (input.centroidLngLat) {
-      return fetchBagDetailsByCentroid(input.centroidLngLat, signal);
+      const byCentroid = await fetchBagDetailsByCentroid(
+        input.centroidLngLat,
+        signal
+      );
+      if (byCentroid) return byCentroid;
+
+      // E. Laatste redmiddel: PDOK Locatieserver reverse-geocode binnen 28m
+      const rev = await fetchReverseGeocodeAddressByCentroid(
+        input.centroidLngLat,
+        signal
+      );
+      if (rev) {
+        if (!resolvedBagAdres && rev.bagAdres) resolvedBagAdres = rev.bagAdres;
+        if (!resolvedPostcode && rev.postcode) resolvedPostcode = rev.postcode;
+        if (!resolvedHuisnummer && rev.huisnummer) {
+          resolvedHuisnummer = rev.huisnummer;
+        }
+        if (!resolvedVboId && rev.bagVerblijfsobjectId) {
+          resolvedVboId = rev.bagVerblijfsobjectId;
+        }
+        if (rev.bagVerblijfsobjectId) {
+          const map = await fetchBagDetailsByIds(
+            [rev.bagVerblijfsobjectId],
+            signal
+          );
+          const hit = map.get(rev.bagVerblijfsobjectId);
+          if (hit) return hit;
+        }
+      }
     }
 
     return null;
@@ -626,15 +742,19 @@ export async function enrichParcelSurfaceAreas(
     bagDetailsPromise,
   ]);
 
+  const finalPostcode = resolvedPostcode ?? bagDetails?.postcode ?? null;
+  const finalHuisnummer = resolvedHuisnummer ?? bagDetails?.huisnummer ?? null;
+  const finalBagAdres = resolvedBagAdres ?? bagDetails?.bagAdres ?? null;
+  const finalVboId = resolvedVboId ?? bagDetails?.identificatie ?? null;
+
   const result: ParcelSurfaceAreaResult = {
     kadastraleAanduiding: code,
     perceelOppervlakteM2,
     woonOppervlakteM2: existingWoon ?? bagDetails?.oppervlakte ?? null,
-    bagAdres: resolvedBagAdres,
-    postcode: resolvedPostcode,
-    huisnummer: resolvedHuisnummer,
-    bagVerblijfsobjectId:
-      input.adresseerbaarobjectId ?? bagDetails?.identificatie ?? null,
+    bagAdres: finalBagAdres,
+    postcode: finalPostcode,
+    huisnummer: finalHuisnummer,
+    bagVerblijfsobjectId: finalVboId,
     bouwjaar: bagDetails?.bouwjaar ?? null,
     gebruiksdoel: bagDetails?.gebruiksdoel ?? null,
     pandstatus: bagDetails?.pandstatus ?? null,
@@ -644,6 +764,7 @@ export async function enrichParcelSurfaceAreas(
   if (
     result.perceelOppervlakteM2 != null ||
     result.woonOppervlakteM2 != null ||
+    result.postcode != null ||
     result.bouwjaar != null ||
     result.gebruiksdoel != null
   ) {
